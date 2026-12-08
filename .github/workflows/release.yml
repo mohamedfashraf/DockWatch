@@ -1,0 +1,71 @@
+name: Build & Release
+
+# Push a tag like v1.0.1 to build the Windows installer and publish a GitHub Release.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Clippy
+        working-directory: src-tauri
+        run: cargo clippy --locked -- -D warnings
+
+      # The tag must match the app version, or the installer name and the About line would disagree.
+      - name: Version matches tag
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          grep -q "\"version\": \"$v\"" src-tauri/tauri.conf.json || { echo "tauri.conf.json version is not $v"; exit 1; }
+          grep -q "^version = \"$v\"" src-tauri/Cargo.toml || { echo "Cargo.toml version is not $v"; exit 1; }
+
+      - name: Build installer
+        run: npm run tauri:build
+
+      - name: Publish release (one command, all files)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          dir=src-tauri/target/release
+          ls -la "$dir/bundle/nsis"
+          cp "$dir/dockwatch.exe" "DockWatch_${GITHUB_REF_NAME#v}_x64_portable.exe"
+          gh release create "$GITHUB_REF_NAME" "$dir"/bundle/nsis/*-setup.exe DockWatch_*_portable.exe \
+            --title "DockWatch $GITHUB_REF_NAME" --generate-notes --latest
+
+      - name: Check the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          files=$(gh release view "$GITHUB_REF_NAME" --json assets,isDraft --jq "[.isDraft, (.assets[].name)] | @tsv")
+          echo "$files"
+          echo "$files" | grep -q -- "-setup.exe"
+          echo "$files" | grep -q -- "_portable.exe"

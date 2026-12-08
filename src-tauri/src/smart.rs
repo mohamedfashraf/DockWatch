@@ -1,0 +1,684 @@
+//! smartctl wrapper: discovery, parsing, health scoring and drive actions.
+//! Mirrors src/smart.js (Electron) so both builds behave the same.
+
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug)]
+pub struct Env {
+    pub demo: bool,
+    pub smartctl: Option<String>,
+    pub version: Option<String>,
+    pub admin: bool,
+}
+
+impl Env {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "demo": self.demo,
+            "smartctl": self.smartctl,
+            "version": self.version,
+            "admin": self.admin,
+            "platform": if cfg!(windows) { "win32" } else { std::env::consts::OS },
+        })
+    }
+}
+
+// ---------------- process helpers ----------------
+
+/// Run a program hidden, with a timeout. Returns (exit code, stdout).
+pub fn run(prog: &str, args: &[&str], timeout_secs: u64) -> (i32, String) {
+    let mut cmd = Command::new(prog);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(_) => return (-1, String::new()),
+    };
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code().unwrap_or(-1),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(40)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break -1;
+            }
+        }
+    };
+    (code, reader.join().unwrap_or_default())
+}
+
+fn parse(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or(Value::Null)
+}
+
+fn arr(v: &Value) -> Vec<Value> {
+    match v {
+        Value::Array(a) => a.clone(),
+        Value::Null => vec![],
+        other => vec![other.clone()],
+    }
+}
+
+fn s(v: &Value) -> String {
+    match v {
+        Value::String(x) => x.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+// ---------------- environment ----------------
+
+fn find_smartctl(resource_dir: Option<&Path>) -> Option<String> {
+    let exe = if cfg!(windows) { "smartctl.exe" } else { "smartctl" };
+    let mut cands: Vec<PathBuf> = vec![];
+    if let Some(r) = resource_dir {
+        cands.push(r.join("smartctl").join(exe));
+    }
+    if cfg!(windows) {
+        for var in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
+            if let Ok(base) = std::env::var(var) {
+                cands.push(PathBuf::from(base).join("smartmontools").join("bin").join(exe));
+            }
+        }
+        cands.push(PathBuf::from(r"C:\Program Files\smartmontools\bin\smartctl.exe"));
+        if let Ok(home) = std::env::var("USERPROFILE") {
+            cands.push(PathBuf::from(home).join(r"scoop\apps\smartmontools\current\bin").join(exe));
+        }
+        cands.push(PathBuf::from(r"C:\ProgramData\chocolatey\bin\smartctl.exe"));
+    } else {
+        for p in ["/usr/sbin/smartctl", "/usr/local/sbin/smartctl", "/opt/homebrew/sbin/smartctl", "/opt/homebrew/bin/smartctl"] {
+            cands.push(PathBuf::from(p));
+        }
+    }
+    if let Some(found) = cands.into_iter().find(|p| p.is_file()) {
+        return Some(found.to_string_lossy().into_owned());
+    }
+    let (code, out) = run(if cfg!(windows) { "where" } else { "which" }, &["smartctl"], 10);
+    if code == 0 {
+        return out.lines().map(str::trim).find(|l| !l.is_empty()).map(String::from);
+    }
+    None
+}
+
+fn is_admin() -> bool {
+    if cfg!(windows) {
+        run("net", &["session"], 10).0 == 0
+    } else {
+        run("id", &["-u"], 5).1.trim() == "0"
+    }
+}
+
+pub fn detect_env(demo: bool, resource_dir: Option<&Path>) -> Env {
+    if demo {
+        return Env { demo, smartctl: Some("demo".into()), version: Some("7.4 (demo)".into()), admin: true };
+    }
+    let smartctl = find_smartctl(resource_dir);
+    let version = smartctl.as_ref().and_then(|p| {
+        let v = parse(&run(p, &["--version", "-j"], 15).1);
+        v["smartctl"]["version"].as_array().map(|a| a.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("."))
+    });
+    Env { demo, smartctl, version, admin: is_admin() }
+}
+
+fn smart(env: &Env, args: &[&str], timeout: u64) -> (i32, Value, String) {
+    let Some(bin) = env.smartctl.as_deref() else { return (-1, Value::Null, String::new()) };
+    let mut a: Vec<&str> = args.to_vec();
+    a.push("-j");
+    let (code, out) = run(bin, &a, timeout);
+    (code, parse(&out), out)
+}
+
+// ---------------- Windows disk / volume mapping ----------------
+
+const PS_DISKS: &str = r#"$ErrorActionPreference='SilentlyContinue'
+$disks = @(Get-Disk | ForEach-Object { [pscustomobject]@{ n=[int]$_.Number; name="$($_.FriendlyName)"; bus="$($_.BusType)"; serial=("$($_.SerialNumber)").Trim(); size=[double]$_.Size } })
+$parts = @(Get-Partition | Where-Object { $_.DriveLetter } | ForEach-Object { [pscustomobject]@{ n=[int]$_.DiskNumber; l="$($_.DriveLetter)" } })
+$vols = @(Get-Volume | Where-Object { $_.DriveLetter } | ForEach-Object { [pscustomobject]@{ l="$($_.DriveLetter)"; label="$($_.FileSystemLabel)"; fs="$($_.FileSystem)"; size=[double]$_.Size; free=[double]$_.SizeRemaining } })
+[pscustomobject]@{ disks=$disks; parts=$parts; vols=$vols } | ConvertTo-Json -Depth 5 -Compress"#;
+
+struct WinDisk {
+    n: i64,
+    bus: String,
+    serial: String,
+    volumes: Vec<Value>,
+}
+
+fn bus_name(v: &Value) -> String {
+    let raw = s(v);
+    match raw.parse::<u32>() {
+        Ok(n) => match n {
+            1 => "SCSI", 2 => "ATAPI", 3 => "ATA", 4 => "1394", 7 => "USB", 8 => "RAID", 9 => "iSCSI", 10 => "SAS",
+            11 => "SATA", 12 => "SD", 13 => "MMC", 14 => "Virtual", 15 => "VHD", 16 => "Spaces", 17 => "NVMe", _ => "Unknown",
+        }
+        .to_string(),
+        Err(_) => if raw.is_empty() { "Unknown".into() } else { raw },
+    }
+}
+
+fn windows_disks() -> Vec<WinDisk> {
+    if !cfg!(windows) {
+        return vec![];
+    }
+    let (_, out) = run("powershell.exe", &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", PS_DISKS], 30);
+    let j = parse(&out);
+    let vols = arr(&j["vols"]);
+    let parts = arr(&j["parts"]);
+    arr(&j["disks"])
+        .iter()
+        .map(|d| {
+            let n = d["n"].as_i64().unwrap_or(-1);
+            let volumes = parts
+                .iter()
+                .filter(|p| p["n"].as_i64() == Some(n))
+                .map(|p| {
+                    let l = s(&p["l"]).to_uppercase();
+                    let v = vols.iter().find(|x| s(&x["l"]).to_uppercase() == l).cloned().unwrap_or(Value::Null);
+                    json!({ "letter": l, "label": s(&v["label"]), "fs": s(&v["fs"]),
+                            "size": v["size"].as_f64().unwrap_or(0.0), "free": v["free"].as_f64().unwrap_or(0.0) })
+                })
+                .collect();
+            WinDisk { n, bus: bus_name(&d["bus"]), serial: s(&d["serial"]), volumes }
+        })
+        .collect()
+}
+
+/// /dev/sda -> 0, /dev/sdb -> 1, /dev/sdaa -> 26, /dev/pd3 -> 3
+fn disk_index(name: &str) -> Option<i64> {
+    if let Some(rest) = name.strip_prefix("/dev/sd") {
+        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_lowercase()) {
+            let n = rest.chars().fold(0i64, |acc, c| acc * 26 + (c as i64 - 96));
+            return Some(n - 1);
+        }
+    }
+    name.strip_prefix("/dev/pd").and_then(|r| r.parse().ok())
+}
+
+// ---------------- parsing ----------------
+
+fn attr_raw(attrs: &[Value], ids: &[i64]) -> Value {
+    for id in ids {
+        if let Some(a) = attrs.iter().find(|a| a["id"].as_i64() == Some(*id)) {
+            if a["raw"].is_number() {
+                return a["raw"].clone();
+            }
+        }
+    }
+    Value::Null
+}
+
+fn normalize(j: &Value, name: &str, typ: &str) -> Value {
+    let nv = &j["nvme_smart_health_information_log"];
+    let is_nvme = j["device"]["protocol"] == "NVMe" || !nv.is_null();
+    let attrs: Vec<Value> = arr(&j["ata_smart_attributes"]["table"])
+        .iter()
+        .map(|a| {
+            json!({
+                "id": a["id"], "name": s(&a["name"]).replace('_', " "), "value": a["value"], "worst": a["worst"],
+                "thresh": a["thresh"], "raw": a["raw"]["value"], "rawStr": s(&a["raw"]["string"]),
+                "prefail": a["flags"]["prefailure"].as_bool().unwrap_or(false), "failed": s(&a["when_failed"]),
+            })
+        })
+        .collect();
+    let st = &j["ata_smart_data"]["self_test"];
+    let ata_log = arr(&j["ata_smart_self_test_log"]["standard"]["table"]);
+    let log: Vec<Value> = if !ata_log.is_empty() {
+        ata_log
+            .iter()
+            .map(|e| json!({ "type": e["type"]["string"], "result": e["status"]["string"],
+                             "passed": e["status"]["passed"].as_bool() != Some(false), "hours": e["lifetime_hours"] }))
+            .collect()
+    } else {
+        arr(&j["nvme_self_test_log"]["table"])
+            .iter()
+            .map(|e| json!({ "type": e["self_test_code"]["string"], "result": e["self_test_result"]["string"],
+                             "passed": e["self_test_result"]["value"].as_i64().unwrap_or(0) == 0, "hours": e["power_on_hours"] }))
+            .collect()
+    };
+    let rotation = &j["rotation_rate"];
+    let kind = if is_nvme {
+        "NVMe"
+    } else if rotation.as_i64() == Some(0) {
+        "SSD"
+    } else if rotation.is_number() {
+        "HDD"
+    } else {
+        "Drive"
+    };
+    let model = [&j["model_name"], &j["model_family"]].iter().map(|v| s(v)).find(|x| !x.is_empty()).unwrap_or_else(|| "Unknown drive".into());
+    let first = |a: &Value, b: &Value| if a.is_null() { b.clone() } else { a.clone() };
+
+    let mut d = json!({
+        "id": format!("{name}|{typ}"), "device": name, "type": typ,
+        "protocol": if is_nvme { "NVMe".to_string() } else { let p = s(&j["device"]["protocol"]); if p.is_empty() { "ATA".into() } else { p } },
+        "model": model, "family": s(&j["model_family"]), "serial": s(&j["serial_number"]), "firmware": s(&j["firmware_version"]),
+        "capacity": first(&j["user_capacity"]["bytes"], &j["nvme_total_capacity"]),
+        "rotation": rotation, "kind": kind, "formFactor": s(&j["form_factor"]["name"]), "sata": s(&j["sata_version"]["string"]),
+        "link": s(&j["interface_speed"]["current"]["string"]),
+        "smartPassed": j["smart_status"]["passed"], "smartEnabled": j["smart_support"]["enabled"],
+        "temp": first(&j["temperature"]["current"], &nv["temperature"]),
+        "powerOnHours": first(&j["power_on_time"]["hours"], &nv["power_on_hours"]),
+        "powerCycles": first(&j["power_cycle_count"], &nv["power_cycles"]),
+        "attrs": attrs,
+        "nvme": nv,
+        "selfTest": {
+            "status": if st["status"].is_null() { Value::Null } else {
+                json!({ "value": st["status"]["value"], "text": st["status"]["string"], "remaining": st["status"]["remaining_percent"] }) },
+            "polling": st["polling_minutes"],
+            "log": log.into_iter().take(21).collect::<Vec<_>>(),
+        },
+        "asleep": false,
+        "volumes": [],
+    });
+    d["realloc"] = attr_raw(&attrs, &[5]);
+    d["pending"] = attr_raw(&attrs, &[197]);
+    d["uncorrectable"] = attr_raw(&attrs, &[198, 187]);
+    d["crc"] = attr_raw(&attrs, &[199]);
+    d["health"] = assess(&d);
+    d
+}
+
+pub fn assess(d: &Value) -> Value {
+    let mut score: f64 = 100.0;
+    let mut issues: Vec<String> = vec![];
+    let num = |k: &str| d[k].as_f64().unwrap_or(0.0);
+    let plural = |n: f64, w: &str| format!("{} {}{}", n as i64, w, if n == 1.0 { "" } else { "s" });
+
+    if d["smartPassed"] == Value::Bool(false) {
+        score = score.min(5.0);
+        issues.push("SMART overall self-assessment FAILED — back up now".into());
+    }
+    let attrs = arr(&d["attrs"]);
+    let failing: Vec<String> = attrs.iter().filter(|a| a["failed"] == "now").map(|a| s(&a["name"])).collect();
+    if !failing.is_empty() {
+        score = score.min(15.0);
+        issues.push(format!("Failing attribute: {}", failing.join(", ")));
+    }
+    let realloc = num("realloc");
+    if realloc > 0.0 {
+        score -= if realloc > 200.0 { 45.0 } else if realloc > 50.0 { 30.0 } else { 15.0 };
+        issues.push(plural(realloc, "reallocated sector"));
+    }
+    let pending = num("pending");
+    if pending > 0.0 {
+        score -= if pending > 20.0 { 40.0 } else { 25.0 };
+        issues.push(format!("{} (unstable)", plural(pending, "pending sector")));
+    }
+    let unc = num("uncorrectable");
+    if unc > 0.0 {
+        score -= 20.0;
+        issues.push(plural(unc, "uncorrectable error"));
+    }
+    let crc = num("crc");
+    if crc > 0.0 {
+        score -= 3.0;
+        issues.push(format!("{} CRC errors (usually cable / dock connection, not the disk)", crc as i64));
+    }
+    if d["kind"] == "SSD" {
+        if let Some(life) = attrs.iter().find(|a| matches!(a["id"].as_i64(), Some(231 | 233 | 202 | 177 | 169))) {
+            if let Some(v) = life["value"].as_f64() {
+                if v < 50.0 {
+                    score -= ((50.0 - v) / 2.0).round() + 10.0;
+                    issues.push(format!("SSD life remaining ~{}%", v as i64));
+                }
+            }
+        }
+    }
+    let nv = &d["nvme"];
+    if !nv.is_null() {
+        if nv["critical_warning"].as_i64().unwrap_or(0) != 0 {
+            score = score.min(20.0);
+            issues.push("NVMe critical warning flag set".into());
+        }
+        let used = nv["percentage_used"].as_f64().unwrap_or(0.0);
+        if used > 50.0 {
+            score -= ((used - 50.0) / 2.0).round() + 5.0;
+            issues.push(format!("{}% of rated endurance used", used as i64));
+        }
+        let media = nv["media_errors"].as_f64().unwrap_or(0.0);
+        if media > 0.0 {
+            score -= 20.0;
+            issues.push(format!("{} media errors", media as i64));
+        }
+        if let (Some(sp), Some(th)) = (nv["available_spare"].as_f64(), nv["available_spare_threshold"].as_f64()) {
+            if sp <= th {
+                score = score.min(20.0);
+                issues.push("Available spare below threshold".into());
+            }
+        }
+    }
+    if let Some(t) = d["temp"].as_f64() {
+        if t >= 60.0 {
+            score -= 10.0;
+            issues.push(format!("Running hot ({}°C)", t as i64));
+        } else if t >= 55.0 {
+            score -= 5.0;
+            issues.push(format!("Warm ({}°C)", t as i64));
+        }
+    }
+    if let Some(last) = d["selfTest"]["log"].get(0) {
+        if last["passed"] == Value::Bool(false) {
+            score -= 20.0;
+            issues.push(format!("Last self-test: {}", s(&last["result"])));
+        }
+    }
+    let score = score.clamp(0.0, 100.0).round() as i64;
+    let level = if score >= 85 { "good" } else if score >= 60 { "warn" } else { "bad" };
+    let label = match level { "good" => "Healthy", "warn" => "Needs attention", _ => "At risk" };
+    json!({ "score": score, "level": level, "issues": issues, "label": label })
+}
+
+enum Read_ {
+    Asleep,
+    Partial(Value),
+    Full(Value),
+    Nothing,
+}
+
+fn read_drive(env: &Env, name: &str, typ: &str, no_wake: bool) -> Read_ {
+    let mut args = vec![];
+    if no_wake {
+        args.extend(["-n", "standby"]);
+    }
+    args.extend(["-a", "-d", typ, name]);
+    let (_, j, raw) = smart(env, &args, 90);
+    let msgs: String = arr(&j["smartctl"]["messages"]).iter().map(|m| s(&m["string"])).collect::<Vec<_>>().join(" ");
+    let txt = format!("{msgs} {raw}").to_uppercase();
+    if (txt.contains("STANDBY") || txt.contains("SLEEP")) && j["model_name"].is_null() {
+        return Read_::Asleep;
+    }
+    if j["model_name"].is_null() && j["serial_number"].is_null() && j["model_family"].is_null() {
+        return Read_::Nothing;
+    }
+    let has_data = !j["ata_smart_attributes"].is_null() || !j["nvme_smart_health_information_log"].is_null() || !j["smart_status"].is_null();
+    let d = normalize(&j, name, typ);
+    if has_data { Read_::Full(d) } else { Read_::Partial(d) }
+}
+
+fn valid_name(n: &str) -> bool {
+    n.starts_with("/dev/") && n.len() > 5 && n[5..].chars().all(|c| c.is_ascii_alphanumeric())
+}
+fn valid_type(t: &str) -> bool {
+    !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == ',')
+}
+
+pub fn collect(env: &Env, no_wake: bool) -> Vec<Value> {
+    if env.demo {
+        return demo::drives();
+    }
+    let (_, scan, _) = smart(env, &["--scan-open"], 60);
+    let devs: Vec<Value> = arr(&scan["devices"]).into_iter().filter(|d| valid_name(&s(&d["name"]))).collect();
+    let win = windows_disks();
+    let mut out: Vec<Value> = vec![];
+    let mut serials: HashSet<String> = HashSet::new();
+
+    for dev in &devs {
+        let name = s(&dev["name"]);
+        let own = s(&dev["type"]);
+        let mut tries: Vec<String> = vec![if valid_type(&own) { own.clone() } else { "auto".into() }];
+        if dev["protocol"] != "NVMe" {
+            for t in ["sat", "usbjmicron,0", "usbjmicron,1", "usbasm1352r,0", "usbasm1352r,1"] {
+                if !tries.iter().any(|x| x == t) {
+                    tries.push(t.into());
+                }
+            }
+        }
+        let mut got = 0;
+        let mut partial: Option<Value> = None;
+        let mut multi: Option<&str> = None;
+        for t in &tries {
+            let port1 = t.ends_with(",1");
+            if got > 0 && !(port1 && multi.is_some_and(|m| t.starts_with(m))) {
+                continue;
+            }
+            if got == 0 && port1 {
+                continue;
+            }
+            match read_drive(env, &name, t, no_wake) {
+                Read_::Nothing => continue,
+                Read_::Partial(p) => {
+                    partial.get_or_insert(p);
+                    continue;
+                }
+                Read_::Asleep => {
+                    out.push(json!({ "id": format!("{name}|{t}"), "device": name, "type": t, "asleep": true }));
+                    got += 1;
+                    break;
+                }
+                Read_::Full(d) => {
+                    let serial = s(&d["serial"]);
+                    if !serial.is_empty() && serials.contains(&serial) {
+                        if got > 0 { continue; }
+                        got += 1;
+                        break;
+                    }
+                    if !serial.is_empty() {
+                        serials.insert(serial);
+                    }
+                    out.push(d);
+                    got += 1;
+                    if t.starts_with("usbjmicron,0") {
+                        multi = Some("usbjmicron");
+                    } else if t.starts_with("usbasm1352r,0") {
+                        multi = Some("usbasm1352r");
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        if got == 0 {
+            if let Some(mut p) = partial {
+                if !serials.contains(&s(&p["serial"])) {
+                    p["health"] = json!({ "score": null, "level": "unknown", "issues": ["Dock did not pass SMART data through"], "label": "No SMART data" });
+                    out.push(p);
+                }
+            }
+        }
+    }
+
+    for d in out.iter_mut() {
+        let name = s(&d["device"]);
+        let serial = s(&d["serial"]);
+        let mut wd = disk_index(&name).and_then(|i| win.iter().find(|w| w.n == i));
+        if !serial.is_empty() {
+            if let Some(m) = win.iter().find(|w| !w.serial.is_empty() && (w.serial == serial || w.serial.contains(&serial))) {
+                wd = Some(m);
+            }
+        }
+        if let Some(w) = wd {
+            d["bus"] = json!(w.bus);
+            d["diskNumber"] = json!(w.n);
+            d["volumes"] = json!(w.volumes);
+        }
+        let is_usb = match d["bus"].as_str() {
+            Some(b) => b == "USB",
+            None => {
+                let t = s(&d["type"]);
+                t.contains("usb") || t.contains("sat")
+            }
+        };
+        d["isUsb"] = json!(is_usb);
+        if d["volumes"].is_null() {
+            d["volumes"] = json!([]);
+        }
+    }
+    out.sort_by(|a, b| {
+        let ua = a["isUsb"].as_bool().unwrap_or(false);
+        let ub = b["isUsb"].as_bool().unwrap_or(false);
+        ub.cmp(&ua).then_with(|| s(&a["device"]).cmp(&s(&b["device"])))
+    });
+    out
+}
+
+pub fn scan_signature(env: &Env) -> String {
+    if env.demo {
+        return "demo".into();
+    }
+    if env.smartctl.is_none() {
+        return String::new();
+    }
+    let (_, j, _) = smart(env, &["--scan"], 20);
+    let mut v: Vec<String> = arr(&j["devices"]).iter().map(|d| format!("{}:{}", s(&d["name"]), s(&d["type"]))).collect();
+    v.sort();
+    v.join(",")
+}
+
+pub fn split_id(id: &str) -> Result<(String, String), String> {
+    let (name, typ) = id.split_once('|').ok_or("Invalid drive id")?;
+    if !valid_name(name) || !valid_type(typ) {
+        return Err("Invalid drive id".into());
+    }
+    Ok((name.into(), typ.into()))
+}
+
+fn ok(message: impl Into<String>) -> Value {
+    json!({ "ok": true, "message": message.into() })
+}
+fn fail(message: impl Into<String>) -> Value {
+    json!({ "ok": false, "message": message.into() })
+}
+
+pub fn start_self_test(env: &Env, id: &str, kind: &str) -> Value {
+    if env.demo {
+        return demo::start_test(id, kind);
+    }
+    let Ok((name, typ)) = split_id(id) else { return fail("Invalid drive id") };
+    let k = if kind == "long" { "long" } else { "short" };
+    let (_, j, _) = smart(env, &["-t", k, "-d", &typ, &name], 60);
+    let exit = j["smartctl"]["exit_status"].as_i64().unwrap_or(1);
+    if !j.is_null() && exit & 0b11 == 0 {
+        ok(if k == "long" { "Extended self-test started" } else { "Short self-test started" })
+    } else {
+        let msgs: Vec<String> = arr(&j["smartctl"]["messages"]).iter().map(|m| s(&m["string"])).collect();
+        fail(if msgs.is_empty() { "Drive refused the self-test command".into() } else { msgs.join(" ") })
+    }
+}
+
+pub fn self_test_status(env: &Env, id: &str) -> Value {
+    if env.demo {
+        return demo::test_status(id);
+    }
+    let Ok((name, typ)) = split_id(id) else { return json!({ "running": false }) };
+    let (_, j, _) = smart(env, &["-c", "-l", "selftest", "-d", &typ, &name], 60);
+    let st = &j["ata_smart_data"]["self_test"]["status"];
+    if !st.is_null() {
+        let running = st["value"].as_i64().unwrap_or(0) >> 4 == 15;
+        return json!({ "running": running, "remaining": if running { st["remaining_percent"].clone() } else { json!(0) }, "text": st["string"] });
+    }
+    let op = &j["nvme_self_test_log"]["current_self_test_operation"];
+    if !op.is_null() {
+        let running = op["value"].as_i64().unwrap_or(0) != 0;
+        let done = j["nvme_self_test_log"]["current_self_test_completion_percent"].as_i64().unwrap_or(0);
+        return json!({ "running": running, "remaining": if running { 100 - done } else { 0 }, "text": op["string"] });
+    }
+    json!({ "running": false })
+}
+
+pub fn abort_self_test(env: &Env, id: &str) -> Value {
+    if env.demo {
+        return demo::abort_test(id);
+    }
+    let Ok((name, typ)) = split_id(id) else { return fail("Invalid drive id") };
+    smart(env, &["-X", "-d", &typ, &name], 30);
+    ok("Self-test aborted")
+}
+
+pub fn standby(env: &Env, id: &str) -> Value {
+    if env.demo {
+        return ok("Drive spun down (demo)");
+    }
+    let Ok((name, typ)) = split_id(id) else { return fail("Invalid drive id") };
+    let (code, _, _) = smart(env, &["-s", "standby,now", "-d", &typ, &name], 30);
+    if code >= 0 && code & 0b11 == 0 {
+        ok("Drive spun down — it wakes automatically when accessed")
+    } else {
+        fail("This drive / dock refused the standby command")
+    }
+}
+
+pub fn eject(env: &Env, letters: &[String]) -> Value {
+    let valid: Vec<&String> = letters.iter().filter(|l| l.len() == 1 && l.chars().all(|c| c.is_ascii_uppercase())).collect();
+    if env.demo {
+        return ok(format!("Ejected {} (demo)", valid.iter().map(|l| format!("{l}:")).collect::<Vec<_>>().join(", ")));
+    }
+    if !cfg!(windows) {
+        return fail("Eject is only implemented on Windows");
+    }
+    if valid.is_empty() {
+        return fail("This drive has no mounted volumes");
+    }
+    let list = valid.iter().map(|l| format!("'{l}'")).collect::<Vec<_>>().join(",");
+    let ps = format!(
+        "$s = New-Object -ComObject Shell.Application; foreach ($l in @({list})) {{ $i = $s.Namespace(17).ParseName(\"$($l):\"); if ($i) {{ $i.InvokeVerb('Eject') }} }}"
+    );
+    run("powershell.exe", &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &ps], 30);
+    ok(format!(
+        "Ejected {} — safe to power off the dock once the light stops blinking",
+        valid.iter().map(|l| format!("{l}:")).collect::<Vec<_>>().join(", ")
+    ))
+}
+
+// ---------------- demo data ----------------
+
+pub mod demo {
+    use super::*;
+
+    static TESTS: OnceLock<Mutex<HashMap<String, (Instant, u64)>>> = OnceLock::new();
+    fn tests() -> &'static Mutex<HashMap<String, (Instant, u64)>> {
+        TESTS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    pub fn drives() -> Vec<Value> {
+        let mut v: Vec<Value> = serde_json::from_str(include_str!("../demo.json")).unwrap_or_default();
+        let jitter = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) % 3) as i64 - 1;
+        for d in v.iter_mut() {
+            if let Some(t) = d["temp"].as_i64() {
+                d["temp"] = json!(t + jitter);
+            }
+            d["health"] = assess(d);
+        }
+        v
+    }
+
+    pub fn start_test(id: &str, kind: &str) -> Value {
+        let dur = if kind == "long" { 120 } else { 25 };
+        tests().lock().unwrap().insert(id.into(), (Instant::now(), dur));
+        ok(format!("{} self-test started (demo)", if kind == "long" { "Extended" } else { "Short" }))
+    }
+
+    pub fn test_status(id: &str) -> Value {
+        let mut map = tests().lock().unwrap();
+        let Some((start, dur)) = map.get(id).copied() else { return json!({ "running": false }) };
+        let p = start.elapsed().as_secs_f64() / dur as f64;
+        if p >= 1.0 {
+            map.remove(id);
+            return json!({ "running": false, "text": "completed without error" });
+        }
+        let remaining = (((1.0 - p) * 10.0).ceil() * 10.0).max(10.0) as i64;
+        json!({ "running": true, "remaining": remaining, "text": "Self-test routine in progress" })
+    }
+
+    pub fn abort_test(id: &str) -> Value {
+        tests().lock().unwrap().remove(id);
+        ok("Self-test aborted (demo)")
+    }
+}

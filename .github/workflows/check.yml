@@ -1,0 +1,48 @@
+name: Check
+
+# Lint only: it can't publish anything. Wait for this to be green before tagging a release.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: UI syntax
+        shell: bash
+        run: for f in renderer/*.js main.js preload.js src/*.js scripts/*.js; do node --check "$f"; done
+
+      - name: Icons are up to date
+        shell: bash
+        run: npm run icons && git diff --exit-code renderer/icons.js
+
+      - name: Clippy
+        working-directory: src-tauri
+        run: cargo clippy --locked -- -D warnings

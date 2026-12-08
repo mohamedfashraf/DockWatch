@@ -1,0 +1,657 @@
+// DockWatch — Tauri (Rust) backend. Same IPC surface as the Electron build (see renderer/tauri-api.js).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod smart;
+
+use serde_json::{json, Value};
+use smart::Env;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, State, WebviewWindow, WindowEvent};
+use tauri_plugin_notification::NotificationExt;
+
+#[derive(Default)]
+struct Memo {
+    first: bool,
+    level: String,
+    realloc: f64,
+    pending: f64,
+    temp_at: u64,
+    model: String,
+}
+
+struct Core {
+    demo: bool,
+    dir: PathBuf,
+    history_file: PathBuf,
+    resource_dir: Option<PathBuf>,
+    env: Mutex<Option<Env>>,
+    state: Mutex<Value>,
+    settings: Mutex<Value>,
+    history: Mutex<Value>,
+    memo: Mutex<HashMap<String, Memo>>,
+    prev_serials: Mutex<Option<HashSet<String>>>,
+    scanning: AtomicBool,
+    tray_hint: AtomicBool,
+}
+
+type CoreState<'a> = State<'a, Arc<Core>>;
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn defaults() -> Value {
+    json!({ "pollMinutes": 5, "tempWarn": 50, "notify": true, "noWake": true, "minimizeToTray": true,
+            "launchAtLogin": false, "unit": "C", "view": "auto", "theme": "system", "density": "comfortable" })
+}
+
+fn load_json(path: &PathBuf, def: Value) -> Value {
+    let saved: Value = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    let mut out = def;
+    if let (Some(o), Some(s)) = (out.as_object_mut(), saved.as_object()) {
+        for (k, v) in s {
+            o.insert(k.clone(), v.clone());
+        }
+    }
+    out
+}
+
+fn save_json(path: PathBuf, v: &Value) {
+    if let Some(p) = path.parent() {
+        let _ = std::fs::create_dir_all(p);
+    }
+    let _ = std::fs::write(path, v.to_string());
+}
+
+impl Core {
+    fn env(&self, force: bool) -> Env {
+        let mut e = self.env.lock().unwrap();
+        if force || e.is_none() {
+            *e = Some(smart::detect_env(self.demo, self.resource_dir.as_deref()));
+        }
+        e.clone().unwrap()
+    }
+    fn setting(&self, k: &str) -> Value {
+        self.settings.lock().unwrap()[k].clone()
+    }
+    fn flag(&self, k: &str) -> bool {
+        self.setting(k).as_bool().unwrap_or(false)
+    }
+}
+
+fn core(app: &AppHandle) -> Arc<Core> {
+    app.state::<Arc<Core>>().inner().clone()
+}
+
+fn push(app: &AppHandle) {
+    let st = core(app).state.lock().unwrap().clone();
+    let _ = app.emit("state", st);
+}
+
+fn notify(app: &AppHandle, title: &str, body: &str) {
+    if !core(app).flag("notify") {
+        return;
+    }
+    let _ = app.notification().builder().title(title).body(body).show();
+}
+
+fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
+    app.get_webview_window("main")
+}
+
+/// The window, and with it every WebView2 process, exists only while it is open. Closing to the tray
+/// destroys it, so the tray costs just this Rust process (~5 MB private) instead of ~250 MB of WebView2.
+/// State lives here in Rust, so a re-created window picks up exactly where it was.
+fn create_window(app: &AppHandle) -> Option<WebviewWindow> {
+    let cfg = app.config().app.windows.iter().find(|w| w.label == "main")?.clone();
+    let w = tauri::WebviewWindowBuilder::from_config(app, &cfg).ok()?.build().ok()?;
+    size_window(&w);
+    apply_theme(app);
+    Some(w)
+}
+
+fn show_window(app: &AppHandle) {
+    let reveal = |w: WebviewWindow| {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    };
+    match main_window(app) {
+        Some(w) => reveal(w),
+        // Building a window inside an event handler can deadlock on Windows (wry#583): do it off-thread.
+        None => {
+            let app = app.clone();
+            std::thread::spawn(move || {
+                if let Some(w) = create_window(&app) {
+                    reveal(w);
+                }
+            });
+        }
+    }
+}
+
+/// First close-to-tray only: tell the user DockWatch is still running.
+fn tray_hint(app: &AppHandle) {
+    let c = core(app);
+    if c.tray_hint.swap(true, Ordering::SeqCst) || c.flag("trayHintShown") {
+        return;
+    }
+    notify(app, "DockWatch is still running", "Monitoring continues in the system tray. Right-click the tray icon to quit.");
+    let mut s = c.settings.lock().unwrap();
+    s["trayHintShown"] = json!(true);
+    save_json(c.dir.join("settings.json"), &s);
+}
+
+// ---------------- scanning ----------------
+
+fn refresh(app: &AppHandle, manual: bool) -> Value {
+    let c = core(app);
+    if c.scanning.swap(true, Ordering::SeqCst) {
+        return c.state.lock().unwrap().clone();
+    }
+    c.state.lock().unwrap()["scanning"] = json!(true);
+    push(app);
+
+    let env = c.env(false);
+    let mut error = Value::Null;
+    if env.smartctl.is_none() {
+        c.state.lock().unwrap()["drives"] = json!([]);
+        error = json!("smartctl-missing");
+    } else {
+        let no_wake = c.flag("noWake") && !manual;
+        let fresh = smart::collect(&env, no_wake);
+        let prev: Vec<Value> = c.state.lock().unwrap()["drives"].as_array().cloned().unwrap_or_default();
+        let drives: Vec<Value> = fresh
+            .into_iter()
+            .map(|d| {
+                if d["asleep"] != json!(true) {
+                    return d;
+                }
+                match prev.iter().find(|p| p["id"] == d["id"] && p["model"].is_string()) {
+                    Some(p) => {
+                        let mut p = p.clone();
+                        p["asleep"] = json!(true);
+                        p
+                    }
+                    None => {
+                        let mut d = d;
+                        d["model"] = json!("Sleeping drive");
+                        d["health"] = json!({ "score": null, "level": "unknown", "issues": [], "label": "Asleep" });
+                        d["attrs"] = json!([]);
+                        d["volumes"] = json!([]);
+                        d["selfTest"] = json!({ "log": [] });
+                        d
+                    }
+                }
+            })
+            .collect();
+        record_history(&c, &drives);
+        check_alerts(app, &c, &drives);
+        c.state.lock().unwrap()["drives"] = json!(drives);
+    }
+    {
+        let mut st = c.state.lock().unwrap();
+        st["error"] = error;
+        st["env"] = env.to_json();
+        st["lastScan"] = json!(now_ms());
+        st["scanning"] = json!(false);
+    }
+    c.scanning.store(false, Ordering::SeqCst);
+    push(app);
+    update_tray(app);
+    let st = c.state.lock().unwrap().clone();
+    st
+}
+
+fn record_history(c: &Core, drives: &[Value]) {
+    let now = now_ms();
+    let mut h = c.history.lock().unwrap();
+    for d in drives {
+        let serial = d["serial"].as_str().unwrap_or("");
+        if d["asleep"] == json!(true) || serial.is_empty() {
+            continue;
+        }
+        if !h[serial].is_array() {
+            h[serial] = json!([]);
+        }
+        let arr = h[serial].as_array_mut().unwrap();
+        if arr.last().and_then(|l| l["t"].as_u64()).is_some_and(|t| now - t < 60_000) {
+            continue;
+        }
+        arr.push(json!({ "t": now, "temp": d["temp"], "score": d["health"]["score"], "realloc": d["realloc"], "pending": d["pending"] }));
+        if arr.len() > 2000 {
+            let cut = arr.len() - 2000;
+            arr.drain(0..cut);
+        }
+    }
+    save_json(c.history_file.clone(), &h);
+}
+
+fn check_alerts(app: &AppHandle, c: &Core, drives: &[Value]) {
+    let live: Vec<&Value> = drives.iter().filter(|d| d["serial"].as_str().is_some_and(|s| !s.is_empty())).collect();
+    let serials: HashSet<String> = live.iter().map(|d| d["serial"].as_str().unwrap().to_string()).collect();
+    let mut memo = c.memo.lock().unwrap();
+    {
+        let mut prev = c.prev_serials.lock().unwrap();
+        if let Some(p) = prev.as_ref() {
+            for d in &live {
+                let s = d["serial"].as_str().unwrap();
+                if !p.contains(s) && d["isUsb"] == json!(true) {
+                    let cap = d["capacity"].as_f64().unwrap_or(0.0);
+                    let cap = if cap >= 1e12 { format!("{:.1} TB", cap / 1e12) } else { format!("{} GB", (cap / 1e9).round()) };
+                    notify(app, "Drive connected", &format!("{} ({cap}) — health {}%", d["model"].as_str().unwrap_or("Drive"), d["health"]["score"]));
+                }
+            }
+            for s in p.difference(&serials) {
+                let name = memo.get(s).map(|m| m.model.clone()).unwrap_or_else(|| "A drive".into());
+                notify(app, "Drive removed", &format!("{name} was disconnected"));
+            }
+        }
+        *prev = Some(serials);
+    }
+    let warn = c.setting("tempWarn").as_f64().unwrap_or(50.0);
+    let now = now_ms();
+    for d in live {
+        if d["asleep"] == json!(true) {
+            continue;
+        }
+        let model = d["model"].as_str().unwrap_or("Drive").to_string();
+        let m = memo.entry(d["serial"].as_str().unwrap().to_string()).or_insert_with(|| Memo { first: true, ..Default::default() });
+        let level = d["health"]["level"].as_str().unwrap_or("").to_string();
+        let realloc = d["realloc"].as_f64().unwrap_or(0.0);
+        let pending = d["pending"].as_f64().unwrap_or(0.0);
+        if !m.first {
+            if level == "bad" && m.level != "bad" {
+                let why = d["health"]["issues"][0].as_str().unwrap_or("health dropped");
+                notify(app, "Drive at risk", &format!("{model}: {why}. Back up your data."));
+            }
+            if realloc > m.realloc {
+                notify(app, "Reallocated sectors increased", &format!("{model}: {} → {}", m.realloc, realloc));
+            }
+            if pending > m.pending {
+                notify(app, "Pending sectors detected", &format!("{model}: {pending} unstable sectors"));
+            }
+        }
+        if let Some(t) = d["temp"].as_f64() {
+            if t >= warn && now - m.temp_at > 30 * 60_000 {
+                m.temp_at = now;
+                notify(app, "Drive temperature high", &format!("{model} is at {t}°C (limit {warn}°C). Improve airflow around the dock."));
+            }
+        }
+        m.first = false;
+        m.level = level;
+        m.realloc = realloc;
+        m.pending = pending;
+        m.model = model;
+    }
+}
+
+fn find_drive(c: &Core, id: &str) -> Option<Value> {
+    c.state.lock().unwrap()["drives"].as_array()?.iter().find(|d| d["id"] == id).cloned()
+}
+
+// ---------------- tray ----------------
+
+fn update_tray(app: &AppHandle) {
+    let Some(tray) = app.tray_by_id("main") else { return };
+    let c = core(app);
+    let st = c.state.lock().unwrap();
+    let drives: Vec<&Value> = st["drives"].as_array().map(|a| a.iter().filter(|d| d["asleep"] != json!(true)).collect()).unwrap_or_default();
+    let tip = if drives.is_empty() {
+        "DockWatch — no drives".to_string()
+    } else {
+        let worst = drives.iter().filter_map(|d| d["health"]["score"].as_i64()).min().unwrap_or(0);
+        let mut t = format!("DockWatch — {} drive{}, lowest health {worst}%", drives.len(), if drives.len() > 1 { "s" } else { "" });
+        for d in &drives {
+            t.push_str(&format!("\n{}: {}°C", d["model"].as_str().unwrap_or("?"), d["temp"].as_i64().map(|x| x.to_string()).unwrap_or("–".into())));
+        }
+        t
+    };
+    let _ = tray.set_tooltip(Some(tip.chars().take(127).collect::<String>()));
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let menu = Menu::with_items(
+        app,
+        &[
+            &MenuItem::with_id(app, "open", "Open DockWatch", true, None::<&str>)?,
+            &MenuItem::with_id(app, "scan", "Scan now", true, None::<&str>)?,
+            &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?,
+        ],
+    )?;
+    let mut b = TrayIconBuilder::with_id("main").tooltip("DockWatch").menu(&menu).show_menu_on_left_click(false);
+    if let Some(icon) = app.default_window_icon() {
+        b = b.icon(icon.clone());
+    }
+    b.on_menu_event(|app, ev| match ev.id.as_ref() {
+        "open" => show_window(app),
+        "scan" => {
+            let a = app.clone();
+            std::thread::spawn(move || refresh(&a, true));
+        }
+        "quit" => app.exit(0),
+        _ => {}
+    })
+    .on_tray_icon_event(|tray, ev| {
+        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+            show_window(tray.app_handle());
+        }
+    })
+    .build(app)?;
+    Ok(())
+}
+
+// ---------------- window ----------------
+
+/// ~80% of the screen, capped — comfortable on 13–14" laptops.
+fn size_window(w: &WebviewWindow) {
+    if let Ok(Some(m)) = w.current_monitor() {
+        let scale = m.scale_factor();
+        let lw = m.size().width as f64 / scale;
+        let lh = m.size().height as f64 / scale - 48.0; // taskbar
+        let width = (lw * 0.8).clamp(860.0, 1240.0);
+        let height = (lh * 0.82).clamp(560.0, 800.0);
+        let _ = w.set_size(LogicalSize::new(width, height));
+        let _ = w.center();
+    }
+}
+
+fn apply_theme(app: &AppHandle) {
+    let theme = core(app).setting("theme");
+    if let Some(w) = main_window(app) {
+        let t = match theme.as_str() {
+            Some("dark") => Some(tauri::Theme::Dark),
+            Some("light") => Some(tauri::Theme::Light),
+            _ => None,
+        };
+        let _ = w.set_theme(t);
+    }
+}
+
+fn set_autostart(enable: bool) {
+    if !cfg!(windows) {
+        return;
+    }
+    // Elevated apps can't use the Run registry key, so use a logon task with highest privileges.
+    if enable {
+        if let Ok(exe) = std::env::current_exe() {
+            let tr = format!("\"{}\" --hidden", exe.display());
+            smart::run("schtasks", &["/Create", "/TN", "DockWatch", "/TR", &tr, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F"], 20);
+        }
+    } else {
+        smart::run("schtasks", &["/Delete", "/TN", "DockWatch", "/F"], 20);
+    }
+}
+
+// ---------------- commands ----------------
+
+#[tauri::command]
+fn state_get(c: CoreState) -> Value {
+    c.state.lock().unwrap().clone()
+}
+
+#[tauri::command]
+async fn scan_now(app: AppHandle) -> Value {
+    tauri::async_runtime::spawn_blocking(move || refresh(&app, true)).await.unwrap_or(Value::Null)
+}
+
+#[tauri::command]
+async fn drive_selftest(app: AppHandle, id: String, kind: String) -> Value {
+    let env = core(&app).env(false);
+    tauri::async_runtime::spawn_blocking(move || smart::start_self_test(&env, &id, &kind)).await.unwrap_or(Value::Null)
+}
+
+#[tauri::command]
+async fn drive_teststatus(app: AppHandle, id: String) -> Value {
+    let env = core(&app).env(false);
+    tauri::async_runtime::spawn_blocking(move || smart::self_test_status(&env, &id)).await.unwrap_or(Value::Null)
+}
+
+#[tauri::command]
+async fn drive_aborttest(app: AppHandle, id: String) -> Value {
+    let env = core(&app).env(false);
+    tauri::async_runtime::spawn_blocking(move || smart::abort_self_test(&env, &id)).await.unwrap_or(Value::Null)
+}
+
+#[tauri::command]
+async fn drive_standby(app: AppHandle, id: String) -> Value {
+    let c = core(&app);
+    let env = c.env(false);
+    let id2 = id.clone();
+    let r = tauri::async_runtime::spawn_blocking(move || smart::standby(&env, &id2)).await.unwrap_or(Value::Null);
+    if r["ok"] == json!(true) {
+        if let Some(arr) = c.state.lock().unwrap()["drives"].as_array_mut() {
+            if let Some(d) = arr.iter_mut().find(|d| d["id"] == id.as_str()) {
+                d["asleep"] = json!(true);
+            }
+        }
+        push(&app);
+    }
+    r
+}
+
+#[tauri::command]
+async fn drive_eject(app: AppHandle, id: String) -> Value {
+    let c = core(&app);
+    let env = c.env(false);
+    let letters: Vec<String> = find_drive(&c, &id)
+        .and_then(|d| d["volumes"].as_array().map(|v| v.iter().filter_map(|x| x["letter"].as_str().map(String::from)).collect()))
+        .unwrap_or_default();
+    let r = tauri::async_runtime::spawn_blocking(move || smart::eject(&env, &letters)).await.unwrap_or(Value::Null);
+    let a = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(2500));
+        refresh(&a, false);
+    });
+    r
+}
+
+#[tauri::command]
+fn drive_open(letter: String) -> Value {
+    if letter.len() != 1 || !letter.chars().all(|c| c.is_ascii_uppercase()) {
+        return json!({ "ok": false });
+    }
+    let ok = std::process::Command::new("explorer.exe").arg(format!("{letter}:\\")).spawn().is_ok();
+    json!({ "ok": ok, "message": if ok { "" } else { "Could not open drive" } })
+}
+
+#[tauri::command]
+fn history_get(c: CoreState, serial: String) -> Value {
+    let h = c.history.lock().unwrap();
+    if h[&serial].is_array() { h[&serial].clone() } else { json!([]) }
+}
+
+#[tauri::command]
+fn settings_get(c: CoreState) -> Value {
+    c.settings.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn settings_set(app: AppHandle, patch: Value) -> Value {
+    let c = core(&app);
+    let allowed = defaults();
+    let mut changed: Vec<String> = vec![];
+    {
+        let mut s = c.settings.lock().unwrap();
+        if let Some(p) = patch.as_object() {
+            for (k, v) in p {
+                if allowed.get(k).is_some() {
+                    s[k] = v.clone();
+                    changed.push(k.clone());
+                }
+            }
+        }
+        save_json(c.dir.join("settings.json"), &s);
+    }
+    if changed.iter().any(|k| k == "theme") {
+        apply_theme(&app);
+    }
+    if changed.iter().any(|k| k == "launchAtLogin") {
+        let on = c.flag("launchAtLogin");
+        std::thread::spawn(move || set_autostart(on));
+    }
+    let s = c.settings.lock().unwrap().clone();
+    s
+}
+
+#[tauri::command]
+async fn app_recheck(app: AppHandle) -> Value {
+    core(&app).env(true);
+    tauri::async_runtime::spawn_blocking(move || refresh(&app, true)).await.unwrap_or(Value::Null)
+}
+
+#[tauri::command]
+fn app_open_url(url: String) {
+    if url.starts_with("https://") && !url.contains('"') {
+        let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
+    }
+}
+
+#[tauri::command]
+fn app_install_smartctl() -> Value {
+    let ps = "Start-Process cmd.exe -ArgumentList '/k','winget install -e --id smartmontools.smartmontools --accept-source-agreements --accept-package-agreements & echo. & echo Done. Return to DockWatch and press Check again.'";
+    std::thread::spawn(move || smart::run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", ps], 15));
+    json!({ "ok": true })
+}
+
+#[tauri::command]
+async fn app_relaunch_admin(app: AppHandle) -> Value {
+    let Ok(exe) = std::env::current_exe() else { return json!({ "ok": false, "message": "Cannot find the app path" }) };
+    let ps = format!("Start-Process -FilePath '{}' -Verb RunAs", exe.display().to_string().replace('\'', "''"));
+    let (code, _) = tauri::async_runtime::spawn_blocking(move || smart::run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &ps], 120))
+        .await
+        .unwrap_or((-1, String::new()));
+    if code == 0 {
+        app.exit(0);
+        return json!({ "ok": true });
+    }
+    json!({ "ok": false, "message": "Administrator access was not granted" })
+}
+
+#[tauri::command]
+fn win_minimize(window: WebviewWindow) {
+    let _ = window.minimize();
+}
+
+#[tauri::command]
+fn win_toggle_max(window: WebviewWindow) {
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+    } else {
+        let _ = window.maximize();
+    }
+}
+
+#[tauri::command]
+fn win_drag(window: WebviewWindow) {
+    let _ = window.start_dragging();
+}
+
+/// Same path as Alt+F4: see the CloseRequested handler in main().
+#[tauri::command]
+fn win_close(window: WebviewWindow) {
+    let _ = window.close();
+}
+
+// ---------------- background loop ----------------
+
+fn start_scheduler(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut last_poll = Instant::now();
+        let mut last_sig: Option<String> = None;
+        let mut tick = 0u64;
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            tick += 1;
+            let c = core(&app);
+            let minutes = c.setting("pollMinutes").as_u64().unwrap_or(5).max(1);
+            if last_poll.elapsed() >= Duration::from_secs(minutes * 60) {
+                last_poll = Instant::now();
+                refresh(&app, false);
+                continue;
+            }
+            if tick.is_multiple_of(8) && !c.scanning.load(Ordering::SeqCst) {
+                let env = c.env(false);
+                let sig = smart::scan_signature(&env);
+                if last_sig.as_ref().is_some_and(|s| *s != sig) {
+                    std::thread::sleep(Duration::from_millis(2500)); // let Windows mount the volume
+                    refresh(&app, false);
+                    last_poll = Instant::now();
+                }
+                last_sig = Some(sig);
+            }
+        }
+    });
+}
+
+fn main() {
+    let demo = std::env::args().any(|a| a == "--demo") || std::env::var("DOCKWATCH_DEMO").as_deref() == Ok("1");
+    let hidden = std::env::args().any(|a| a == "--hidden");
+
+    tauri::Builder::default()
+        // Must be first: a second launch (e.g. autostart + manual) focuses the running window instead.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_window(app)))
+        .plugin(tauri_plugin_notification::init())
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let dir = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("DockWatch"));
+            let settings = load_json(&dir.join("settings.json"), defaults());
+            let history_file = dir.join(if demo { "history-demo.json" } else { "history.json" });
+            let history = load_json(&history_file, json!({}));
+            app.manage(Arc::new(Core {
+                demo,
+                resource_dir: app.path().resource_dir().ok(),
+                dir,
+                history_file,
+                env: Mutex::new(None),
+                state: Mutex::new(json!({ "drives": [], "lastScan": null, "scanning": true, "error": null, "env": null })),
+                settings: Mutex::new(settings),
+                history: Mutex::new(history),
+                memo: Mutex::new(HashMap::new()),
+                prev_serials: Mutex::new(None),
+                scanning: AtomicBool::new(false),
+                tray_hint: AtomicBool::new(false),
+            }));
+            build_tray(&handle)?;
+            // Started hidden (logon task): tray only, no WebView2 until the user opens the window.
+            if !hidden {
+                if let Some(w) = create_window(&handle) {
+                    let _ = w.show();
+                }
+            }
+            let h2 = handle.clone();
+            std::thread::spawn(move || refresh(&h2, true));
+            start_scheduler(handle);
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { .. } = event {
+                let app = window.app_handle();
+                if core(app).flag("minimizeToTray") {
+                    tray_hint(app); // the window closes and frees its WebView2; RunEvent::ExitRequested keeps the app alive
+                } else {
+                    app.exit(0);
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            state_get, scan_now, drive_selftest, drive_teststatus, drive_aborttest, drive_standby, drive_eject, drive_open,
+            history_get, settings_get, settings_set, app_recheck, app_open_url, app_install_smartctl, app_relaunch_admin,
+            win_minimize, win_toggle_max, win_drag, win_close
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building DockWatch")
+        .run(|_app, event| {
+            // Last window closed: keep running in the tray. A real quit (tray menu, app.exit) carries a code.
+            if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event {
+                api.prevent_exit();
+            }
+        });
+}

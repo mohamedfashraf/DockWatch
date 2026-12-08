@@ -1,0 +1,8 @@
+<!-- DockWatch app icon source. Glyph: Lucide "hard-drive" (ISC). Regenerate all sizes: npx tauri icon src-tauri/icons/app-icon.svg -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <rect x="24" y="24" width="976" height="976" rx="224" fill="#0a0a0a"/>
+  <rect x="32" y="32" width="960" height="960" rx="216" fill="none" stroke="#333333" stroke-width="16"/>
+  <g transform="translate(176 176) scale(28)" fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M10 16h.01" /> <path d="M2.212 11.577a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" /> <path d="M21.946 12.013H2.054" /> <path d="M6 16h.01" /> 
+  </g>
+</svg>

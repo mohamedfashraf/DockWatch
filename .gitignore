@@ -1,0 +1,8 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+vendor/smartctl/*.exe
+vendor/smartctl/*.dll
+*.log
+.DS_Store

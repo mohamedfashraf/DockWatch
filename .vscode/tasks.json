@@ -1,0 +1,24 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    { "label": "demo (Electron)", "type": "npm", "script": "demo", "problemMatcher": [] },
+    { "label": "start (Electron, real drives)", "type": "npm", "script": "start", "problemMatcher": [] },
+    { "label": "tauri:demo", "type": "npm", "script": "tauri:demo", "isBackground": true, "problemMatcher": [] },
+    {
+      "label": "tauri:dev",
+      "type": "npm",
+      "script": "tauri:dev",
+      "isBackground": true,
+      "problemMatcher": [],
+      "group": { "kind": "build", "isDefault": true }
+    },
+    { "label": "tauri:build", "type": "npm", "script": "tauri:build", "problemMatcher": ["$rustc"] },
+    {
+      "label": "cargo check",
+      "type": "shell",
+      "command": "cargo check",
+      "options": { "cwd": "${workspaceFolder}/src-tauri" },
+      "problemMatcher": ["$rustc"]
+    }
+  ]
+}

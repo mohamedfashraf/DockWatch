@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost;" />
+  <title>DockWatch</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  
+  <header class="titlebar">
+    <div class="brand">
+      <div class="logo"><i data-i="logo"></i></div>
+      <div>
+        <div class="app-name">DockWatch</div>
+        <div class="app-sub">Drive health for your dual-bay dock</div>
+      </div>
+    </div>
+    <div class="tb-actions">
+      <span class="pill" id="envPill">Starting…</span>
+      <button class="icon-btn" id="btnRefresh" title="Scan now (F5)" aria-label="Scan now"><i data-i="refresh"></i></button>
+      <button class="icon-btn" id="btnSettings" title="Settings" aria-label="Settings"><i data-i="settings"></i></button>
+    </div>
+  </header>
+
+  <main id="main">
+    <div id="banner"></div>
+
+    <section class="summary" id="summary"></section>
+
+    <div class="section-head">
+      <div>
+        <h2>Drives</h2>
+        <p class="muted" id="scanInfo">Scanning…</p>
+      </div>
+      <div class="head-ctl">
+        <div class="seg" id="viewSeg">
+          <button data-view="dock">Dock</button>
+          <button data-view="all">All drives</button>
+        </div>
+        <div class="seg icons" id="densitySeg" role="group" aria-label="Layout">
+          <button data-density="comfortable" title="Cards" aria-label="Cards layout"><i data-i="cards"></i></button>
+          <button data-density="compact" title="Compact (Ctrl+L)" aria-label="Compact layout"><i data-i="compact"></i></button>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid" id="drives"></div>
+  </main>
+
+  <div class="scrim" id="scrim"></div>
+  <aside class="drawer" id="drawer" aria-hidden="true"></aside>
+
+  <div class="modal" id="settingsModal" aria-hidden="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Settings</h3>
+        <button class="icon-btn" data-close title="Close" aria-label="Close settings"><i data-i="close"></i></button>
+      </div>
+      <div class="set-row"><div><b>Check drives every</b><span>Background SMART polling interval</span></div>
+        <select id="sPoll"><option value="1">1 minute</option><option value="5">5 minutes</option><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">1 hour</option></select></div>
+      <div class="set-row"><div><b>Temperature warning</b><span>Notify when a drive reaches this temperature</span></div>
+        <div class="num"><input type="number" id="sTemp" min="35" max="70" step="1" /><em>°C</em></div></div>
+      <div class="set-row"><div><b>Appearance</b><span>Black, white, or follow Windows</span></div>
+        <div class="seg small" id="sTheme"><button data-theme="system">Auto</button><button data-theme="dark">Black</button><button data-theme="light">White</button></div></div>
+      <div class="set-row"><div><b>Layout</b><span>Compact fits more drives on a small screen</span></div>
+        <div class="seg small" id="sDensity"><button data-density="comfortable">Cards</button><button data-density="compact">Compact</button></div></div>
+      <div class="set-row"><div><b>Temperature unit</b><span>How temperatures are displayed</span></div>
+        <div class="seg small" id="sUnit"><button data-unit="C">°C</button><button data-unit="F">°F</button></div></div>
+      <div class="set-row"><div><b>Desktop notifications</b><span>Hot drives, new bad sectors, connect / remove</span></div>
+        <label class="switch"><input type="checkbox" id="sNotify" /><i></i></label></div>
+      <div class="set-row"><div><b>Don't wake sleeping drives</b><span>Background checks skip drives the dock spun down</span></div>
+        <label class="switch"><input type="checkbox" id="sNoWake" /><i></i></label></div>
+      <div class="set-row"><div><b>Keep running in tray</b><span>Closing the window keeps monitoring active</span></div>
+        <label class="switch"><input type="checkbox" id="sTray" /><i></i></label></div>
+      <div class="set-row"><div><b>Start with Windows</b><span>Launch hidden in the tray at sign-in (installed app)</span></div>
+        <label class="switch"><input type="checkbox" id="sLogin" /><i></i></label></div>
+      <p class="muted tiny" id="aboutLine"></p>
+    </div>
+  </div>
+
+  <div id="toasts"></div>
+  <script src="icons.js"></script>
+  <script src="tauri-api.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
