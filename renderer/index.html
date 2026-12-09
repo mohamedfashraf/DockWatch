@@ -61,7 +61,7 @@
       <h3 class="grp">Monitoring</h3>
       <div class="set-card">
         <div class="set-row"><div><b>Check drives every</b><span>How often DockWatch reads SMART data in the background</span></div>
-          <select id="sPoll" aria-label="Check drives every"><option value="1">1 minute</option><option value="5">5 minutes</option><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">1 hour</option></select></div>
+          <div class="seg small" id="sPoll" role="group" aria-label="Check drives every"><button data-poll="1">1 min</button><button data-poll="5">5 min</button><button data-poll="15">15 min</button><button data-poll="30">30 min</button><button data-poll="60">1 hour</button></div></div>
         <div class="set-row"><div><b>Let sleeping drives sleep</b><span>Background checks skip drives the dock has spun down</span></div>
           <label class="switch"><input type="checkbox" id="sNoWake" aria-label="Let sleeping drives sleep" /><i></i></label></div>
       </div>
@@ -101,8 +101,8 @@
         <div class="set-row"><div><b>Check for updates automatically</b><span>Every few hours; you choose when to install</span></div>
           <label class="switch"><input type="checkbox" id="sAuto" aria-label="Check for updates automatically" /><i></i></label></div>
         <div class="set-row"><div><b>smartmontools</b><span id="sSmart">–</span></div></div>
-        <div class="set-row"><div><b>Free and open source</b><span>MIT licence · icons by Lucide</span></div>
-          <button class="btn ghost" data-act="github"><i data-i="external"></i>GitHub</button></div>
+        <div class="set-row"><div><b>Made by <a href="#" class="link" data-act="profile" title="Open github.com/mohamedfashraf">@mohamedfashraf</a></b><span id="sCopy">© 2026 · free and open source (MIT) · icons by Lucide</span></div>
+          <button class="btn ghost" data-act="github" title="Open the DockWatch repository"><i data-i="external"></i>GitHub</button></div>
       </div>
     </div>
   </section>

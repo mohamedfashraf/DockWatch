@@ -27,7 +27,7 @@ the app asks for them when it starts.
 - Sequential read/write **speed test** per bay, through a 512 MB temp file with Windows caching off (it never
   writes to the raw disk, and deletes the file afterwards)
 - **CSV export** of a drive's info, SMART attributes, self-test log and history to your Downloads folder
-- Quick and extended self-tests with live progress, spin down, and safe eject
+- Quick and extended self-tests with live progress, spin down and wake (with live progress on the card), and safe eject
 - Doesn't wake sleeping drives during background checks
 - Cards or **compact** layout (Ctrl+L), Black, White, or follow Windows
 - Updates itself from GitHub Releases (signed; checked every few hours, you choose when to install)

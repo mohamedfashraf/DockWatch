@@ -36,6 +36,8 @@ const ICONS = {
   back: 'arrow-left',
   external: 'external-link',
   update: 'circle-arrow-down',
+  power: 'power',
+  check: 'circle-check',
 };
 
 const dir = path.join(path.dirname(require.resolve('lucide-static/package.json')), 'icons');

@@ -4,13 +4,19 @@ const $ = (s, r = document) => r.querySelector(s);
 
 let S = { drives: [], scanning: true, env: null, lastScan: null, error: null };
 let settings = { unit: 'C', tempWarn: 50, view: 'auto', density: 'comfortable', muted: [], historyDays: 1, autoUpdate: true };
-const REPO = 'https://github.com/mohamedfashraf/DockWatch';
+const AUTHOR = 'https://github.com/mohamedfashraf';
+const REPO = `${AUTHOR}/DockWatch`;
+const SINCE = 2026; // first release
 let updateLater = null; // version the user postponed this session
 let openId = null;
 let tab = 'overview';
 let histCache = {};
 const tests = {}; // id -> {running, remaining, text}
 const benching = {}; // id -> true while a speed test runs
+const busy = {}; // id -> 'sleep' | 'wake' while a drive spins down or up
+const BUSY = { sleep: ['Spinning down…', 'Waiting for the drive to stop'], wake: ['Waking up…', 'Spinning up and reading SMART data'] };
+const spinner = '<span class="spinner" aria-hidden="true"></span>';
+const seen = new Set(); // drives already shown: entrance animations play once, not on every refresh
 const testTimers = {};
 
 if (api.platform === 'darwin') document.body.classList.add('mac');
@@ -62,10 +68,10 @@ function toast(msg, err = false) {
 document.querySelectorAll('[data-i]').forEach((el) => { el.outerHTML = ICONS[el.dataset.i] || ''; });
 const driveIcon = (d) => (d.kind === 'NVMe' ? ICONS.nvme : d.kind === 'SSD' ? ICONS.ssd : ICONS.hdd);
 
-function ring(score, size = 96) {
+function ring(score, size = 96, grow = false) {
   const r = 40; const c = 2 * Math.PI * r;
   const off = score == null ? c : c * (1 - score / 100);
-  return `<div class="ring${size < 80 ? ' sm' : ''}" style="width:${size}px;height:${size}px">
+  return `<div class="ring${size < 80 ? ' sm' : ''}${grow ? ' grow' : ''}" style="width:${size}px;height:${size}px;--c:${c.toFixed(1)}">
     <svg viewBox="0 0 96 96" style="width:${size}px;height:${size}px"><circle class="track" cx="48" cy="48" r="${r}" fill="none" stroke-width="8"/>
     <circle class="bar" cx="48" cy="48" r="${r}" fill="none" stroke-width="8" stroke-linecap="round" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}"/></svg>
     <div class="num"><div><b>${score == null ? '–' : score}</b><span>Health</span></div></div></div>`;
@@ -103,7 +109,8 @@ function renderBanner() {
   } else if (env && env.demo) {
     html = `<div class="banner info"><div class="b-ico">${ICONS.info}</div><div class="b-txt"><b>Demo mode</b><span>Showing sample drives. Run <code>npm run tauri:dev</code> (as administrator) to monitor your real dock.</span></div></div>`;
   }
-  $('#banner').innerHTML = html;
+  const b = $('#banner');
+  if (b.dataset.html !== html) { b.dataset.html = html; b.innerHTML = html; }
 }
 
 function renderSummary() {
@@ -120,8 +127,10 @@ function renderSummary() {
     { lbl: 'Hottest drive', val: maxT != null ? temp(maxT) : '–', hint: maxT != null ? `Avg ${temp(Math.round(temps.reduce((a, b) => a + b, 0) / temps.length))} · warn at ${temp(settings.tempWarn)}` : '—', ico: ICONS.temp, color: maxT >= 55 ? 'var(--danger)' : '' },
     { lbl: 'Last scan', val: S.scanning ? 'Scanning…' : ago(S.lastScan), hint: `Auto every ${settings.pollMinutes || 5} min · hot-plug aware`, ico: ICONS.clock },
   ];
+  const prev = [...document.querySelectorAll('#summary .val')].map((v) => v.innerHTML);
   $('#summary').innerHTML = tiles.map((t) => `<div class="stat"><div class="lbl">${t.ico}${t.lbl}</div>
     <div class="val" ${t.color ? `style="color:${t.color}"` : ''}>${t.val}</div><div class="hint">${esc(t.hint)}</div></div>`).join('');
+  if (prev.length) document.querySelectorAll('#summary .val').forEach((v, i) => { if (v.innerHTML !== prev[i]) v.classList.add('tick'); });
   $('#scanInfo').textContent = S.scanning ? 'Reading SMART data…' : `${S.drives.length} drive${S.drives.length === 1 ? '' : 's'} detected · updated ${ago(S.lastScan)}`;
 }
 
@@ -147,11 +156,19 @@ function card(d, i) {
     isMuted(d) ? `<span class="tag muted" title="Alerts muted">${ICONS.bellOff}</span>` : '',
     tests[d.id] && tests[d.id].running ? '<span class="tag live">Testing</span>' : '',
   ].join('');
-  return `<article class="card ${lvl}${d.asleep ? ' asleep' : ''}" data-id="${esc(d.id)}" style="animation-delay:${i * 50}ms">
+  const b = busy[d.id] && BUSY[busy[d.id]];
+  const foot = b
+    ? `<div class="status" role="status">${spinner}<b>${b[0]}</b><span>${b[1]}</span></div>`
+    : `<div class="status"><span class="dot"></span><b>${esc(d.asleep ? 'Sleeping' : h.label)}</b><span>${esc(d.asleep ? 'Spun down · showing last known data' : h.issues[0] || 'No problems detected')}</span></div>`;
+  const more = d.asleep && !b
+    ? `<button class="btn sm" data-act="wake" data-id="${esc(d.id)}" title="Spin the drive up and read it">${ICONS.power}Wake</button>`
+    : `<div class="more">Details ${ICONS.chevron}</div>`;
+  const enter = !seen.has(d.id);
+  return `<article class="card ${lvl}${d.asleep ? ' asleep' : ''}${b ? ' busy' : ''}${enter ? ' enter' : ''}" data-id="${esc(d.id)}" style="animation-delay:${i * 60}ms" aria-busy="${!!b}">
     <div class="c-head"><div class="d-ico">${driveIcon(d)}</div>
       <div class="c-title"><h3 title="${esc(d.model)}">${esc(d.model)}</h3><p>${bytes(d.capacity)} · ${esc(d.kind || '')}${d.rotation ? ` · ${d.rotation} rpm` : ''}${d.formFactor ? ` · ${esc(d.formFactor)}` : ''}</p></div>
       <div class="tags">${tags}</div></div>
-    <div class="c-body">${ring(d.asleep ? null : h.score)}
+    <div class="c-body">${ring(d.asleep ? null : h.score, 96, enter)}
       <div class="kpis">
         <div class="kpi"><div class="k">Temperature</div><div class="v ${tempClass(d.temp)}">${temp(d.temp)}</div></div>
         <div class="kpi"><div class="k">Powered on</div><div class="v">${hours(d.powerOnHours)}</div></div>
@@ -160,8 +177,8 @@ function card(d, i) {
       </div></div>
     ${d.volumes && d.volumes.length ? `<div class="vols">${volumesHtml(d)}</div>` : ''}
     ${speedOf(d) ? `<div class="speed">${ICONS.gauge}<span>Read <b>${mbps(speedOf(d).read)}</b></span><span>Write <b>${mbps(speedOf(d).write)}</b></span></div>` : ''}
-    <div class="c-foot"><div class="status"><span class="dot"></span><b>${esc(d.asleep ? 'Sleeping' : h.label)}</b><span>${esc(d.asleep ? 'Spun down to save power — last known data shown' : h.issues[0] || 'No problems detected')}</span></div>
-      <div class="more">Details ${ICONS.chevron}</div></div>
+    <div class="c-foot">${foot}${more}</div>
+    ${b ? '<div class="c-busy"><i></i></div>' : ''}
   </article>`;
 }
 
@@ -178,7 +195,8 @@ function row(d, i) {
   const free = vols.reduce((a, v) => a + (v.free || 0), 0);
   const used = size ? (size - free) / size : 0;
   const testing = tests[d.id] && tests[d.id].running;
-  return `<article class="row card ${lvl}${d.asleep ? ' asleep' : ''}" data-id="${esc(d.id)}" tabindex="0" style="animation-delay:${i * 30}ms">
+  const b = busy[d.id] && BUSY[busy[d.id]];
+  return `<article class="row card ${lvl}${d.asleep ? ' asleep' : ''}${b ? ' busy' : ''}${seen.has(d.id) ? '' : ' enter'}" aria-busy="${!!b}" data-id="${esc(d.id)}" tabindex="0" style="animation-delay:${i * 30}ms">
     <div class="r-score" title="Health score"><span class="dot"></span><b>${d.asleep || h.score == null ? '–' : h.score}</b></div>
     <div class="r-ico">${driveIcon(d)}</div>
     <div class="r-name"><h3 title="${esc(d.model)}">${esc(d.model)}</h3>
@@ -186,8 +204,9 @@ function row(d, i) {
     <div class="r-kpi"><span>Temp</span><b class="${tempClass(d.temp)}">${temp(d.temp)}</b></div>
     <div class="r-kpi"><span>${wear.k}</span><b class="${wear.cls}">${wear.v}</b></div>
     <div class="r-vol">${size ? `<div class="vb"><i class="${used > 0.9 ? 'full' : ''}" style="width:${Math.round(used * 100)}%"></i></div><span>${bytes(free)} free</span>` : '<span>No volume</span>'}</div>
-    <div class="r-status"><b>${esc(d.asleep ? 'Sleeping' : testing ? 'Testing…' : h.label)}</b><span>${esc(d.asleep ? 'Spun down' : h.issues[0] || 'No problems')}</span></div>
-    <div class="r-go">${ICONS.chevron}</div>
+    <div class="r-status">${b ? `<b class="r-busy">${spinner}${b[0]}</b><span>${b[1]}</span>` : `<b>${esc(d.asleep ? 'Sleeping' : testing ? 'Testing…' : h.label)}</b><span>${esc(d.asleep ? 'Spun down' : h.issues[0] || 'No problems')}</span>`}</div>
+    ${d.asleep && !b ? `<button class="btn sm r-wake" data-act="wake" data-id="${esc(d.id)}" title="Spin the drive up and read it">Wake</button>` : `<div class="r-go">${ICONS.chevron}</div>`}
+    ${b ? '<div class="c-busy"><i></i></div>' : ''}
   </article>`;
 }
 
@@ -204,7 +223,10 @@ function renderDrives() {
   }
   const compact = settings.density === 'compact';
   el.classList.toggle('list', compact);
+  // Switching layout replays the entrance so the change is visible.
+  if (el.dataset.layout !== String(compact)) { seen.clear(); el.dataset.layout = String(compact); }
   el.innerHTML = list.map(compact ? row : card).join('');
+  list.forEach((d) => seen.add(d.id));
 }
 
 // ---------------- drawer ----------------
@@ -385,19 +407,19 @@ function renderDrawer(reset = false) {
   const letters = (d.volumes || []).map((v) => v.letter);
   el.innerHTML = `<div class="drawer-head">
       <div class="dh-top"><div class="d-ico">${driveIcon(d)}</div><div class="c-title"><h3>${esc(d.model)}</h3><p>${bytes(d.capacity)} · ${esc(d.kind)} · ${esc(d.serial)}</p></div>
-        <div style="--lvl:var(--${d.asleep ? 'unknown' : d.health.level})">${ring(d.asleep ? null : d.health.score, 64)}</div>
+        <div style="--lvl:var(--${d.asleep ? 'unknown' : d.health.level})">${ring(d.asleep ? null : d.health.score, 64, reset)}</div>
         <button class="icon-btn" data-act="close" style="-webkit-app-region:no-drag">${ICONS.close}</button></div>
       <div class="dh-actions">
         ${letters.map((l) => `<button class="btn" data-open="${l}">${ICONS.folder}Open ${l}:</button>`).join('')}
-        ${d.kind !== 'NVMe' ? `<button class="btn" data-act="sleep" ${d.asleep ? 'disabled' : ''}>${ICONS.moon}Spin down</button>` : ''}
+        ${d.kind !== 'NVMe' && !d.asleep ? `<button class="btn" data-act="sleep" ${busy[d.id] ? 'disabled' : ''}>${busy[d.id] === 'sleep' ? `${spinner}Spinning down…` : `${ICONS.moon}Spin down`}</button>` : ''}
         ${d.isUsb ? `<button class="btn" data-act="eject">${ICONS.eject}Safely eject</button>` : ''}
         <button class="btn" data-act="csv" title="Save SMART data and history as CSV">${ICONS.download}Export CSV</button>
         ${d.serial ? `<button class="btn" data-act="mute" aria-pressed="${isMuted(d)}" title="${isMuted(d) ? 'Alerts for this drive are off' : 'Stop notifications for this drive'}">${isMuted(d) ? `${ICONS.bellOff}Alerts muted` : `${ICONS.bell}Mute alerts`}</button>` : ''}
-        ${d.asleep ? `<button class="btn primary" data-act="wake">Wake & read</button>` : ''}
+        ${d.asleep ? `<button class="btn primary" data-act="wake" ${busy[d.id] ? 'disabled' : ''}>${busy[d.id] === 'wake' ? `${spinner}Waking up…` : `${ICONS.power}Wake & read`}</button>` : ''}
       </div>
       <div class="tabs">${['overview', 'smart', 'tests', 'speed'].map((t) => `<button data-tab="${t}" class="${tab === t ? 'on' : ''}">${{ overview: 'Overview', smart: `SMART attributes${d.attrs.length ? ` (${d.attrs.length})` : ''}`, tests: 'Self-tests', speed: 'Speed' }[t]}</button>`).join('')}</div>
     </div>
-    <div class="drawer-body">${{ overview: overviewTab, smart: smartTab, tests: testTab, speed: speedTab }[tab](d)}</div>`;
+    <div class="drawer-body${reset ? ' fade' : ''}">${{ overview: overviewTab, smart: smartTab, tests: testTab, speed: speedTab }[tab](d)}</div>`;
   el.style.setProperty('--lvl', `var(--${d.asleep ? 'unknown' : d.health.level})`);
   $('.drawer-body', el).scrollTop = scroll;
 }
@@ -422,7 +444,7 @@ function render() {
   const pill = $('#envPill');
   const env = S.env;
   if (!env) { pill.className = 'pill'; pill.textContent = 'Starting…'; }
-  else if (env.demo) { pill.className = 'pill ok'; pill.textContent = 'Demo'; }
+  else if (env.demo) { pill.className = 'pill'; pill.textContent = 'Demo'; }
   else if (!env.smartctl) { pill.className = 'pill bad'; pill.textContent = 'smartctl missing'; }
   else if (!env.admin) { pill.className = 'pill warn'; pill.textContent = 'Limited (not admin)'; }
   else { pill.className = 'pill ok'; pill.textContent = `Monitoring · smartctl ${env.version || ''}`; }
@@ -435,14 +457,16 @@ function render() {
 
 // ---------------- events ----------------
 document.addEventListener('click', async (e) => {
-  const t = e.target.closest('button, .card, [data-open]');
+  const t = e.target.closest('button, a[data-act], .card, [data-open]');
+  if (t && t.tagName === 'A') e.preventDefault();
   if (!t) return;
-  const d = openId && S.drives.find((x) => x.id === openId);
+  const d = S.drives.find((x) => x.id === (t.dataset.id && t.tagName === 'BUTTON' ? t.dataset.id : openId));
   if (t.classList.contains('card')) return openDrawer(t.dataset.id);
   if (t.dataset.viewAll != null) { settings = await api.setSettings({ view: 'all' }); return render(); }
   if (t.dataset.view) { settings = await api.setSettings({ view: t.dataset.view }); return render(); }
   if (t.dataset.tab) { tab = t.dataset.tab; renderDrawer(true); if (tab === 'tests' && d) pollTest(d.id, true); return; }
   if (t.dataset.open) { const r = await api.openVolume(t.dataset.open); if (!r.ok) toast(r.message || 'Could not open drive', true); return; }
+  if (t.dataset.poll) { settings = await api.setSettings({ pollMinutes: Number(t.dataset.poll) }); return render(); }
   if (t.dataset.theme) { settings = await api.setSettings({ theme: t.dataset.theme }); return syncSettings(); }
   if (t.dataset.density) return setDensity(t.dataset.density);
   if (t.dataset.range) { settings = await api.setSettings({ historyDays: Number(t.dataset.range) }); return renderDrawer(); }
@@ -454,6 +478,7 @@ document.addEventListener('click', async (e) => {
     case 'close': return closeDrawer();
     case 'settings-close': return closeSettings();
     case 'github': return api.openUrl(REPO);
+    case 'profile': return api.openUrl(AUTHOR);
     case 'whatsnew': return api.openUrl(`${REPO}/releases/latest`);
     case 'update-later': updateLater = S.update && S.update.version; return renderBanner();
     case 'update-check': return run(api.checkUpdate());
@@ -464,8 +489,7 @@ document.addEventListener('click', async (e) => {
     case 'recheck': return run(api.recheck());
     case 'refresh': return run(api.refresh());
     case 'admin': return run(api.relaunchAdmin());
-    case 'sleep': return run(api.standby(d.id));
-    case 'wake': return run(api.refresh(), 'Drive read');
+    case 'sleep': case 'wake': return powerAction(d, act, run);
     case 'eject': { const r = await run(api.eject(d.id)); if (r && r.ok) closeDrawer(); return; }
     case 'test-short': case 'test-long': {
       const r = await run(api.selfTest(d.id, act === 'test-long' ? 'long' : 'short'));
@@ -517,6 +541,28 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.classList && e.target.classList.contains('card')) openDrawer(e.target.dataset.id);
 });
 
+// Spin down / wake: show progress on the card, row and drawer until the drive has actually changed state.
+async function powerAction(d, act, run) {
+  if (!d || busy[d.id]) return;
+  busy[d.id] = act; render();
+  const t0 = Date.now();
+  try {
+    if (act === 'sleep') {
+      await run(api.standby(d.id)); // its own message says it worked or why not
+    } else {
+      await run(api.refresh());
+      // A scan that was already running returns early: wait for it so the card shows real data.
+      for (let i = 0; i < 120; i++) { S = await api.getState(); if (!S.scanning) break; await new Promise((ok) => setTimeout(ok, 500)); }
+      const now = S.drives.find((x) => x.id === d.id);
+      if (now && !now.asleep) toast(`${d.model} is awake`); else toast('The drive did not wake up. Try again.', true);
+    }
+  } finally {
+    await new Promise((ok) => setTimeout(ok, Math.max(0, 700 - (Date.now() - t0)))); // never just flicker
+    delete busy[d.id];
+    S = await api.getState(); render();
+  }
+}
+
 function applyDensity() {
   const d = settings.density === 'compact' ? 'compact' : 'comfortable';
   document.body.classList.toggle('compact', d === 'compact');
@@ -528,7 +574,7 @@ function applyDensity() {
 async function setDensity(v) { settings = await api.setSettings({ density: v }); render(); }
 
 function syncSettings() {
-  $('#sPoll').value = String(settings.pollMinutes);
+  document.querySelectorAll('#sPoll button').forEach((b) => b.classList.toggle('on', Number(b.dataset.poll) === Number(settings.pollMinutes || 5)));
   if (document.activeElement !== $('#sTemp')) $('#sTemp').value = settings.unit === 'F' ? Math.round(settings.tempWarn * 9 / 5 + 32) : settings.tempWarn;
   $('#sTemp').min = settings.unit === 'F' ? 95 : 35; $('#sTemp').max = settings.unit === 'F' ? 158 : 70;
   $('#sTempUnit').textContent = `°${settings.unit}`;
@@ -546,13 +592,21 @@ function syncSettings() {
   $('#sSmart').textContent = env.demo ? 'Demo mode: sample drives, smartctl not used' : env.smartctl ? `smartctl ${env.version || ''} · ${env.smartctl}` : 'Not found. Install it from the banner on the main screen.';
   const app = S.app || {}; const u = S.update || {};
   $('#sVer').textContent = `DockWatch ${app.version || ''}${app.portable ? ' (portable)' : ''}`;
+  const yr = new Date().getFullYear();
+  $('#sCopy').textContent = `DockWatch ${app.version || ''} · © ${yr > SINCE ? `${SINCE}–${yr}` : SINCE} · free and open source (MIT) · icons by Lucide`;
   const btn = $('#sUpdBtn');
   const when = u.checked ? ` · checked ${ago(u.checked)}` : '';
   const txt = { checking: 'Checking GitHub…', current: `You're up to date${when}`, available: `Version ${u.version} is available`,
     downloading: `Downloading ${u.version}… ${u.progress || 0}%`, error: `Couldn't reach GitHub${when}` }[u.status];
-  $('#sUpdTxt').textContent = env.demo ? 'Updates are off in demo mode' : txt || 'Checks GitHub for new versions';
+  const updKey = `${env.demo}|${u.status}|${u.version}|${u.progress}|${txt}`;
+  if ($('#sUpdTxt').dataset.key !== updKey) {
+    $('#sUpdTxt').dataset.key = updKey;
+    const ico = u.status === 'current' ? `<span class="pop">${ICONS.check}</span>` : u.status === 'available' ? `<span class="pop">${ICONS.update}</span>` : u.status === 'checking' ? spinner : '';
+    $('#sUpdTxt').innerHTML = `${ico}<em>${esc(env.demo ? 'Updates are off in demo mode' : txt || 'Checks GitHub for new versions')}</em>`;
+  }
   btn.dataset.act = u.status === 'available' ? 'update-install' : 'update-check';
-  btn.textContent = u.status === 'available' ? (app.portable ? 'Download' : 'Install and restart') : 'Check for updates';
+  const label = u.status === 'checking' ? `${spinner}Checking…` : u.status === 'available' ? (app.portable ? 'Download' : 'Install and restart') : 'Check for updates';
+  if (btn.dataset.label !== label) { btn.dataset.label = label; btn.innerHTML = label; }
   btn.className = `btn${u.status === 'available' ? ' primary' : ''}`;
   btn.disabled = !!env.demo || u.status === 'checking' || u.status === 'downloading';
 }
@@ -560,7 +614,6 @@ const bindSetting = (sel, key, conv) => $(sel).addEventListener('change', async 
   settings = await api.setSettings({ [key]: conv(e.target) });
   render();
 });
-bindSetting('#sPoll', 'pollMinutes', (el) => Number(el.value));
 bindSetting('#sTemp', 'tempWarn', (el) => {
   const v = Number(el.value); const c = settings.unit === 'F' ? Math.round((v - 32) * 5 / 9) : v;
   return Math.min(70, Math.max(35, Number.isFinite(c) && el.value !== '' ? c : 50));

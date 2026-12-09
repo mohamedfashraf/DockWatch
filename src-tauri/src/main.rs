@@ -315,22 +315,61 @@ fn find_drive(c: &Core, id: &str) -> Option<Value> {
 
 // ---------------- tray ----------------
 
+/// "D: Media HDD" from the first volume, else a short model name ("ST1000LM024", "WD10SPZX-60Z10T0").
+fn tray_name(d: &Value) -> String {
+    let model = d["model"].as_str().unwrap_or("Drive");
+    let model = model.strip_prefix("WDC ").unwrap_or(model);
+    let short = match model.split(' ').next() {
+        Some(w) if w.chars().any(|c| c.is_ascii_digit()) => w.to_string(),
+        _ => model.split(' ').take(3).collect::<Vec<_>>().join(" "),
+    };
+    match d["volumes"].as_array().and_then(|v| v.first()) {
+        Some(v) => {
+            let letter = v["letter"].as_str().unwrap_or("?");
+            let label = v["label"].as_str().filter(|l| !l.trim().is_empty()).unwrap_or(&short);
+            format!("{letter}: {label}")
+        }
+        None => short,
+    }
+}
+
+/// Tray tooltip: one status line, then one short line per dock drive. Windows cuts tooltips at 127 chars.
 fn update_tray(app: &AppHandle) {
     let Some(tray) = app.tray_by_id("main") else { return };
     let c = core(app);
     let st = c.state.lock().unwrap();
-    let drives: Vec<&Value> = st["drives"].as_array().map(|a| a.iter().filter(|d| d["asleep"] != json!(true)).collect()).unwrap_or_default();
-    let tip = if drives.is_empty() {
-        "DockWatch — no drives".to_string()
+    let all: Vec<&Value> = st["drives"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
+    let usb: Vec<&Value> = all.iter().copied().filter(|d| d["isUsb"] == json!(true)).collect();
+    let drives = if usb.is_empty() { all } else { usb };
+    let awake: Vec<&&Value> = drives.iter().filter(|d| d["asleep"] != json!(true)).collect();
+    let count = |lvl: &str| awake.iter().filter(|d| d["health"]["level"] == lvl).count();
+    let (bad, warn) = (count("bad"), count("warn"));
+    let plural = |n: usize| if n == 1 { "drive" } else { "drives" };
+    let status = if drives.is_empty() {
+        if st["scanning"] == json!(true) { "Scanning…".to_string() } else { "No drives found".to_string() }
+    } else if bad > 0 {
+        format!("{bad} {} at risk", plural(bad))
+    } else if warn > 0 {
+        format!("{warn} {} need{} attention", plural(warn), if warn == 1 { "s" } else { "" })
+    } else if awake.is_empty() {
+        "All drives asleep".to_string()
     } else {
-        let worst = drives.iter().filter_map(|d| d["health"]["score"].as_i64()).min().unwrap_or(0);
-        let mut t = format!("DockWatch — {} drive{}, lowest health {worst}%", drives.len(), if drives.len() > 1 { "s" } else { "" });
-        for d in &drives {
-            t.push_str(&format!("\n{}: {}°C", d["model"].as_str().unwrap_or("?"), d["temp"].as_i64().map(|x| x.to_string()).unwrap_or("–".into())));
-        }
-        t
+        "All drives healthy".to_string()
     };
-    let _ = tray.set_tooltip(Some(tip.chars().take(127).collect::<String>()));
+    let mut tip = format!("DockWatch · {status}");
+    for d in &drives {
+        let detail = if d["asleep"] == json!(true) {
+            "asleep".to_string()
+        } else {
+            d["temp"].as_i64().map(|t| format!("{t}°C")).unwrap_or_else(|| "no data".into())
+        };
+        let line = format!("\n{} · {detail}", tray_name(d));
+        if tip.chars().count() + line.chars().count() > 127 {
+            break;
+        }
+        tip.push_str(&line);
+    }
+    let _ = tray.set_tooltip(Some(tip));
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
