@@ -1,5 +1,5 @@
 /* DockWatch renderer */
-// `api` is exposed by preload.js (Electron) or tauri-api.js (Tauri); `ICONS` by icons.js
+// `api` is exposed by tauri-api.js; `ICONS` by icons.js
 const $ = (s, r = document) => r.querySelector(s);
 
 let S = { drives: [], scanning: true, env: null, lastScan: null, error: null };
@@ -91,7 +91,7 @@ function renderBanner() {
   } else if (S.error) {
     html = `<div class="banner"><div class="b-ico">${ICONS.alert}</div><div class="b-txt"><b>Scan problem</b><span>${esc(S.error)}</span></div><div class="b-act"><button class="btn" data-act="refresh">Try again</button></div></div>`;
   } else if (env && env.demo) {
-    html = `<div class="banner info"><div class="b-ico">${ICONS.info}</div><div class="b-txt"><b>Demo mode</b><span>Showing sample drives. Run <code>${document.body.classList.contains('tauri') ? 'npm run tauri:dev' : 'npm start'}</code> (as administrator) to monitor your real dock.</span></div></div>`;
+    html = `<div class="banner info"><div class="b-ico">${ICONS.info}</div><div class="b-txt"><b>Demo mode</b><span>Showing sample drives. Run <code>npm run tauri:dev</code> (as administrator) to monitor your real dock.</span></div></div>`;
   }
   $('#banner').innerHTML = html;
 }

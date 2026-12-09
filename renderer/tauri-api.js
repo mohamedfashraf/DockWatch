@@ -1,4 +1,4 @@
-// Bridges the UI to the Tauri (Rust) backend. In Electron, preload.js defines window.api instead.
+// Bridges the UI to the Tauri (Rust) backend.
 (function () {
   if (window.api || !window.__TAURI__) return;
   const { invoke } = window.__TAURI__.core;

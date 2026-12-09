@@ -46,7 +46,6 @@ npm install
 | `npm run tauri:dev` | Real drives (run VS Code as administrator) |
 | `npm run tauri:build` | Installer in `src-tauri/target/release/bundle/nsis` |
 | `npm run icons` | Rebuild `renderer/icons.js` from Lucide |
-| `npm run demo` | Legacy Electron build with sample drives |
 
 Tip: keep the Rust build output outside OneDrive, or the first build crawls:
 `setx CARGO_TARGET_DIR "%USERPROFILE%\dockwatch-target"`.

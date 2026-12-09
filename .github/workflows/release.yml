@@ -9,9 +9,6 @@ on:
 permissions:
   contents: write
 
-env:
-  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-
 jobs:
   release:
     runs-on: windows-latest

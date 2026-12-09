@@ -7,19 +7,14 @@ DockWatch is a free, lightweight Windows desktop app that monitors and manages t
 Owner: Mohamed (AI full-stack engineer). Wants direct, concise answers. Laptop: 14", Windows 11 x64.
 
 ## Architecture
-One UI, two backends that expose the **same IPC surface** (`window.api`, see `renderer/tauri-api.js`):
+A plain HTML/CSS/JS UI (`renderer/`, no build step) on a Tauri v2 / Rust backend (`src-tauri/`).
+The UI talks to the backend only through `window.api`, defined in `renderer/tauri-api.js`.
+(An Electron backend existed until 1.1.0 and was removed; it's in git history if ever needed.)
 
-| Part | Path | Status |
-|---|---|---|
-| UI (plain HTML/CSS/JS, no build step) | `renderer/` | Done; tested in demo mode |
-| Electron backend (reference implementation) | `main.js`, `preload.js`, `src/` | Done; tested in demo mode |
-| **Tauri / Rust backend (shipping build)** | `src-tauri/` | Compiles clean (clippy `-D warnings`); demo verified; **real-drive test pending** |
-
-- `src-tauri/src/smart.rs` is a port of `src/smart.js`: smartctl discovery, parsing, health score, actions, demo data.
+- `src-tauri/src/smart.rs`: smartctl discovery, parsing, health score, actions, speed test, demo data.
 - `src-tauri/src/main.rs`: state, scheduler (8 s hot-plug check plus N-min SMART poll), tray, notifications, commands.
-- `src-tauri/demo.json`: sample drives (generated from `src/demo.js`), so the UI runs with no hardware via `--demo`.
-- When behaviour differs between backends, the **Electron code is the reference**, except for the window lifecycle:
-  Tauri **destroys** the window when it closes to the tray and re-creates it on open (`create_window`), so the tray costs ~5 MB.
+- `src-tauri/demo.json`: sample drives (edit it directly), so the UI runs with no hardware via `--demo`.
+- The window is **destroyed** when it closes to the tray and re-created on open (`create_window`), so the tray costs ~5 MB.
   Keep that. Never hide the window instead of closing it.
 - WebView2 runs with `--disable-gpu` (`additionalBrowserArgs` in `tauri.conf.json`): about half the RAM. Don't add effects that need a GPU (blur, `backdrop-filter`, big animations).
 - Single instance: `tauri-plugin-single-instance`. A second launch focuses or re-creates the window.
@@ -28,8 +23,6 @@ One UI, two backends that expose the **same IPC surface** (`window.api`, see `re
 ## Commands
 ```powershell
 npm install
-npm run demo          # Electron UI with sample drives
-npm start             # Electron, real drives (terminal must be admin)
 npm run tauri:demo    # Tauri with sample drives
 npm run tauri:dev     # Tauri, real drives (run VS Code as admin)
 npm run tauri:build   # release installer (manifest = requireAdministrator)
@@ -43,21 +36,20 @@ Done: 0, 1, 2, 4 (installer 1.35 MB, tray 5.6 MB private), 5 (v1.1.0), plus comp
 Task 3, verified on the owner's dock (2026-12-09, smartmontools 7.5): both bays found with plain `-d sat` (no usbjmicron fallback needed),
 models, temps, volumes (D:, M:) and bars correct, speed test ~86–106 MB/s read / 55 MB/s write per bay.
 Still to check by hand (admin window, clicks): a self-test run, spin down and sleep detection, history building up.
-Next: those checks, then 6.
+Task 6 done after 1.1.0: Electron backend removed (with Mohamed's OK). Next: those checks.
 
 0. **Create the VS Code setup** (it couldn't be written remotely): `.vscode/extensions.json` recommending
    rust-analyzer, tauri-apps.tauri-vscode, even-better-toml and anthropic.claude-code; `.vscode/settings.json` with
    `rust-analyzer.linkedProjects: ["src-tauri/Cargo.toml"]`, clippy as the check command, and target/gen excluded;
-   `.vscode/tasks.json` with npm tasks for demo, start, tauri:demo, tauri:dev (default build task), tauri:build and `cargo check`.
+   `.vscode/tasks.json` with npm tasks for tauri:demo, tauri:dev (default build task), tauri:build and `cargo check`.
 1. **Make the Rust backend compile**: `cd src-tauri && cargo check`, fix errors and clippy warnings. Check Tauri v2 API names (tray builder, `show_menu_on_left_click`, notification plugin) against the installed versions.
-2. Run `npm run tauri:demo`: every screen must look and behave like `npm run demo` (cards, drawer tabs, self-test progress, settings, theme switch, custom title bar buttons, dragging).
+2. Run `npm run tauri:demo`: check every screen (cards, drawer tabs, self-test progress, settings, theme switch, custom title bar buttons, dragging).
 3. Run with real drives (admin). Verify detection of both dock bays (`sat`, then `usbjmicron,0/1` fallback), drive letters and volume bars, temperature history, sleep detection (`-n standby`), and the self-test flow.
 4. Make the release build: `npm run tauri:build`. Target installer is under 10 MB and idle RAM in the tray is about 40 MB. Optionally bundle `smartctl.exe` in `vendor/smartctl/`.
-5. Done in 1.1.0: per-bay **speed test** (Rust only: unbuffered, write-through I/O on a 512 MB temp file; Electron returns
-   demo numbers or says it's Tauri-only), CSV export to Downloads (`app_save_file`, .csv only), per-drive mute
+5. Done in 1.1.0: per-bay **speed test** (unbuffered, write-through I/O on a 512 MB temp file), CSV export to Downloads (`app_save_file`, .csv only), per-drive mute
    (`settings.muted`, serials), and a 24 h / 7 d / 30 d chart range (`settings.historyDays`; history keeps 30 days).
    `cargo test --release -- --ignored` runs the real benchmark on a temp file.
-6. Once Tauri works fully, ask Mohamed before removing the Electron backend.
+6. Done: Electron backend removed.
 
 ## Design rules (strict)
 - **Minimal monochrome**: black (dark theme) or white (light theme), with greys for hierarchy. No gradients, glows or brand colours.
@@ -83,5 +75,5 @@ Next: those checks, then 6.
 - `smartctl --version` acts immediately: pass `-j` **before** it, or the output is plain text.
 - Attribute 199 (CRC) almost always means cable or dock, not the disk. Say so in the UI.
 - Offline clone is a hardware feature of the dock; software can't control it.
-- Elevated apps can't autostart via the Run key, so use a Task Scheduler logon task with `/RL HIGHEST` (done in Rust; the Electron build still uses `setLoginItemSettings`).
+- Elevated apps can't autostart via the Run key, so use a Task Scheduler logon task with `/RL HIGHEST`.
 - Never run destructive disk commands (format, wipe, write tests on raw devices). Benchmarks must use a temp file on a mounted volume.

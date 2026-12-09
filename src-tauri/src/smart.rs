@@ -1,5 +1,4 @@
 //! smartctl wrapper: discovery, parsing, health scoring and drive actions.
-//! Mirrors src/smart.js (Electron) so both builds behave the same.
 
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};

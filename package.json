@@ -3,13 +3,9 @@
   "productName": "DockWatch",
   "version": "1.1.0",
   "description": "Modern, free drive-health monitor for USB docks such as the SSK dual-bay dock",
-  "main": "main.js",
   "author": "Mohamed Ashraf Metwally",
   "license": "MIT",
   "scripts": {
-    "start": "electron .",
-    "demo": "electron . --demo",
-    "dist": "electron-builder --win",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:demo": "tauri dev -- -- --demo",
@@ -18,42 +14,6 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
-    "electron": "^45.6.1",
-    "electron-builder": "^26.18.0",
     "lucide-static": "^1.89.0"
-  },
-  "build": {
-    "appId": "com.dockwatch.app",
-    "productName": "DockWatch",
-    "files": [
-      "main.js",
-      "preload.js",
-      "src/**",
-      "renderer/**",
-      "assets/**"
-    ],
-    "extraResources": [
-      {
-        "from": "vendor/smartctl",
-        "to": "smartctl",
-        "filter": [
-          "*.exe",
-          "*.dll"
-        ]
-      }
-    ],
-    "win": {
-      "icon": "assets/icon.ico",
-      "requestedExecutionLevel": "requireAdministrator",
-      "target": [
-        "nsis",
-        "portable"
-      ]
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true
-    }
   }
 }

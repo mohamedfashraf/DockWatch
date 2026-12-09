@@ -10,9 +10,6 @@ on:
 permissions:
   contents: read
 
-env:
-  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-
 jobs:
   check:
     runs-on: windows-latest
@@ -37,7 +34,7 @@ jobs:
 
       - name: UI syntax
         shell: bash
-        run: for f in renderer/*.js main.js preload.js src/*.js scripts/*.js; do node --check "$f"; done
+        run: for f in renderer/*.js scripts/*.js; do node --check "$f"; done
 
       - name: Icons are up to date
         shell: bash

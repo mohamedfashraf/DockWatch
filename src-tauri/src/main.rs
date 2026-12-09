@@ -1,4 +1,4 @@
-// DockWatch — Tauri (Rust) backend. Same IPC surface as the Electron build (see renderer/tauri-api.js).
+// DockWatch — Tauri (Rust) backend. The UI talks to it through renderer/tauri-api.js.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod smart;
