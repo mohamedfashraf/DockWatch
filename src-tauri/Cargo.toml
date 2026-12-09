@@ -1,6 +1,6 @@
 [package]
 name = "dockwatch"
-version = "1.5.0"
+version = "1.5.1"
 description = "Lightweight drive-health monitor for USB docks (SSK dual-bay)"
 authors = ["Mohamed Ashraf Metwally"]
 edition = "2021"

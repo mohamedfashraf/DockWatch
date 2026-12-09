@@ -2,6 +2,10 @@
 // copies the entry for the tagged version into latest.json and the GitHub release.
 // Add an entry here before tagging a release.
 const CHANGELOG = [
+  { v: '1.5.1', date: '2026-12-09', items: [
+    'The SMART tab is now called Attributes, without the count badge',
+    '"Show older versions" folds away again when you leave Updates or close Settings',
+  ] },
   { v: '1.5.0', date: '2026-12-09', items: [
     'Health trends: DockWatch tells you when bad sectors, pending sectors or connection errors grow, even if it happened while the app was closed',
     'Safe to unplug: one button flushes and ejects every drive in the dock so you can switch it off',

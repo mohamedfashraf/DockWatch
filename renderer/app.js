@@ -586,7 +586,7 @@ function renderDrawer(reset = false, force = false) {
         : d.asleep ? `<button class="btn sm primary" data-act="wake">${ICONS.power}Wake</button>`
           : `<button class="btn sm" data-act="sleep" title="Park the heads and stop the platters">${ICONS.moon}Spin down</button>`;
   const running = tests[d.id] && tests[d.id].running;
-  const tabs = [['overview', 'Overview'], ['smart', 'SMART', d.attrs.length ? `<em>${d.attrs.length}</em>` : ''], ['tests', 'Self-tests', running ? '<i class="tab-dot"></i>' : ''], ['speed', 'Speed']];
+  const tabs = [['overview', 'Overview'], ['smart', 'Attributes'], ['tests', 'Self-tests', running ? '<i class="tab-dot"></i>' : ''], ['speed', 'Speed']];
   el.innerHTML = `<div class="dw-head">
       <div class="dw-top"><div class="d-ico">${driveIcon(d)}</div>
         <div class="c-title">${renaming ? `<input class="rename" id="renameIn" maxlength="32" value="${esc(nick(d))}" placeholder="${esc(d.model)}" aria-label="Drive name" spellcheck="false" />`
@@ -777,11 +777,13 @@ function openSettings() {
   setTimeout(() => pg.focus({ preventScroll: true }), 50); // keyboard users land on the page, Tab reaches Back first
 }
 function showSection(name) {
+  if (showAllNotes && name !== 'updates') { showAllNotes = false; syncSettings(); } // older versions fold away when you leave
   document.querySelectorAll('.set-nav [data-sec]').forEach((b) => { const on = b.dataset.sec === name; b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   document.querySelectorAll('.set-panel').forEach((p) => p.classList.toggle('on', p.dataset.panel === name));
   $('#settingsPage').scrollTop = 0;
 }
 function closeSettings() {
+  if (showAllNotes) { showAllNotes = false; syncSettings(); }
   const pg = $('#settingsPage');
   if (!pg.classList.contains('on')) return;
   const hadFocus = pg.contains(document.activeElement);
