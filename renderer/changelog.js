@@ -1,0 +1,43 @@
+// Release notes, newest first. The app shows them in Settings > Updates, and the release workflow
+// copies the entry for the tagged version into latest.json and the GitHub release.
+// Add an entry here before tagging a release.
+const CHANGELOG = [
+  { v: '1.4.0', date: '2026-12-09', items: [
+    'Cards show which bay of the SSK dock each drive is in, and an empty bay shows as empty',
+    'Only the drives in the dock are shown; the laptop\'s own drives are left out',
+    'Release notes are shown inside the app, in Settings > Updates',
+    'The version is shown in the title bar; click it to see what\'s new',
+    'Hottest drive names the drive and its bay',
+    '"Last scan" counts up live',
+  ] },
+  { v: '1.3.2', date: '2026-12-09', items: [
+    'Drive panel reorganized: key numbers at the top, one row of actions, rarer actions in the ⋯ menu',
+    'Settings split into sections with a sidebar',
+    'Unmute drives one at a time',
+  ] },
+  { v: '1.3.1', date: '2026-12-09', items: [
+    'Running tests and speed tests show in the title bar, even after closing the drive panel',
+    'Tooltips match the app\'s look',
+    'Self-tests are followed in the background, with a notification when they finish',
+    'Calmer motion: quiet fades only',
+  ] },
+  { v: '1.3.0', date: '2026-12-09', items: [
+    'Cards show progress while a drive spins down or wakes up',
+    'Cleaner tray tooltip with drive letters and temperatures',
+    'Green live dot on the Monitoring pill',
+  ] },
+  { v: '1.2.0', date: '2026-12-09', items: [
+    'Updates install from inside the app',
+    'Settings became a full page',
+    'Clearer health labels',
+  ] },
+  { v: '1.1.1', date: '2026-12-09', items: ['Smaller and lighter: the old Electron build is gone'] },
+  { v: '1.1.0', date: '2026-12-09', items: [
+    'Speed test per bay',
+    'Export a drive\'s data to CSV',
+    'Mute alerts for one drive',
+    'Temperature history for 24 hours, 7 days or 30 days',
+  ] },
+  { v: '1.0.0', date: '2026-12-09', items: ['First release'] },
+];
+if (typeof module !== 'undefined') module.exports = CHANGELOG;

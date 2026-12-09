@@ -62,14 +62,19 @@ jobs:
           setup="DockWatch_${v}_x64-setup.exe"
           cp "$dir/dockwatch.exe" "DockWatch_${v}_x64_portable.exe"
           # latest.json is what the app's updater reads (releases/latest/download/latest.json).
+          # Release notes come from renderer/changelog.js (the same list the app shows); the release fails without an entry.
           SIG="$(cat "$dir/bundle/nsis/$setup.sig")" V="$v" SETUP="$setup" node -e '
-            const e = process.env;
+            const e = process.env; const fs = require("fs");
+            const entry = require("./renderer/changelog.js").find((x) => x.v === e.V);
+            if (!entry) { console.error("No entry for " + e.V + " in renderer/changelog.js"); process.exit(1); }
+            const notes = entry.items.map((i) => "- " + i).join("\n");
+            fs.writeFileSync("notes.md", notes + "\n");
             const url = "https://github.com/" + e.GITHUB_REPOSITORY + "/releases/download/" + e.GITHUB_REF_NAME + "/" + e.SETUP;
-            require("fs").writeFileSync("latest.json", JSON.stringify({ version: e.V, notes: "See the release page for details.",
+            fs.writeFileSync("latest.json", JSON.stringify({ version: e.V, notes,
               pub_date: new Date().toISOString(), platforms: { "windows-x86_64": { signature: e.SIG, url } } }, null, 2));'
           cat latest.json
           gh release create "$GITHUB_REF_NAME" "$dir/bundle/nsis/$setup" DockWatch_*_portable.exe latest.json \
-            --title "DockWatch $GITHUB_REF_NAME" --generate-notes --latest
+            --title "DockWatch $GITHUB_REF_NAME" --notes-file notes.md --latest
 
       - name: Check the release
         env:

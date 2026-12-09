@@ -78,11 +78,17 @@ function ring(score, size = 96) {
 }
 
 // ---------------- views ----------------
-function visibleDrives() {
-  const usb = S.drives.filter((d) => d.isUsb);
-  const view = settings.view === 'auto' ? (usb.length ? 'dock' : 'all') : settings.view;
-  document.querySelectorAll('#viewSeg button').forEach((b) => b.classList.toggle('on', b.dataset.view === view));
-  return view === 'dock' ? usb : S.drives;
+// DockWatch watches the dock: the laptop's own drives are not listed.
+const visibleDrives = () => S.drives.filter((d) => d.isUsb);
+const BAYS = 2; // the SSK dock is dual-bay
+const bayName = (d) => (d.bay ? `Bay ${d.bay}` : '');
+const dockName = () => { const d = S.drives.find((x) => x.isUsb && x.dock); return d ? d.dock : ''; };
+const baysKnown = () => visibleDrives().some((d) => d.bay);
+function scanLine() {
+  if (S.scanning) return 'Reading SMART data…';
+  const n = visibleDrives().length;
+  const used = baysKnown() ? `${n} of ${BAYS} bays in use` : `${n} drive${n === 1 ? '' : 's'}`;
+  return `${used} · updated ${ago(S.lastScan)}`;
 }
 
 function renderBanner() {
@@ -114,23 +120,35 @@ function renderBanner() {
 }
 
 function renderSummary() {
-  const live = S.drives.filter((d) => !d.asleep);
+  const dock = visibleDrives();
+  const live = dock.filter((d) => !d.asleep);
   const temps = live.map((d) => d.temp).filter((t) => t != null);
+  const hot = live.filter((d) => d.temp != null).reduce((m, d) => (!m || d.temp > m.temp ? d : m), null);
+  const who = (d) => [bayName(d), d.model].filter(Boolean).join(' · ');
   const scored = live.filter((d) => d.health && d.health.score != null);
   const worst = scored.reduce((w, d) => (!w || d.health.score < w.health.score ? d : w), null);
-  const totalCap = S.drives.filter((d) => d.isUsb).reduce((a, d) => a + (d.capacity || 0), 0);
-  const usbCount = S.drives.filter((d) => d.isUsb).length;
-  const maxT = temps.length ? Math.max(...temps) : null;
+  const totalCap = dock.reduce((a, d) => a + (d.capacity || 0), 0);
+  const maxT = hot ? hot.temp : null;
+  const avg = temps.length ? Math.round(temps.reduce((a, b) => a + b, 0) / temps.length) : null;
   const tiles = [
-    { lbl: 'Dock drives', val: `${usbCount}<small>/ ${S.drives.length} total</small>`, hint: totalCap ? `${bytes(totalCap)} in the dock` : 'Insert drives into the bays', ico: ICONS.drives },
-    { lbl: 'Lowest health', val: worst ? `${worst.health.score}<small>%</small>` : '–', hint: worst ? worst.model : 'No SMART data yet', ico: ICONS.shield, color: worst && worst.health.level === 'bad' ? 'var(--danger)' : '' },
-    { lbl: 'Hottest drive', val: maxT != null ? temp(maxT) : '–', hint: maxT != null ? `Avg ${temp(Math.round(temps.reduce((a, b) => a + b, 0) / temps.length))} · warn at ${temp(settings.tempWarn)}` : '—', ico: ICONS.temp, color: maxT >= 55 ? 'var(--danger)' : '' },
-    { lbl: 'Last scan', val: S.scanning ? 'Scanning…' : ago(S.lastScan), hint: `Auto every ${settings.pollMinutes || 5} min · hot-plug aware`, ico: ICONS.clock },
+    { lbl: 'Dock drives', val: baysKnown() ? `${dock.length}<small>/ ${BAYS} bays</small>` : String(dock.length), hint: totalCap ? `${bytes(totalCap)} in the dock` : 'Insert drives into the bays', ico: ICONS.drives },
+    { lbl: 'Lowest health', val: worst ? `${worst.health.score}<small>%</small>` : '–', hint: worst ? who(worst) : 'No SMART data yet', ico: ICONS.shield, color: worst && worst.health.level === 'bad' ? 'var(--danger)' : '' },
+    { lbl: 'Hottest drive', val: maxT != null ? temp(maxT) : '–', hint: hot ? who(hot) : 'No readings yet', ico: ICONS.temp, color: maxT >= 55 ? 'var(--danger)' : '',
+      tip: hot ? `Average ${temp(avg)} · warns at ${temp(settings.tempWarn)}` : '' },
+    { lbl: 'Last scan', val: S.scanning ? 'Scanning…' : ago(S.lastScan), hint: `Every ${settings.pollMinutes || 5} min · new drives within seconds`, ico: ICONS.clock, live: !S.scanning },
   ];
-  $('#summary').innerHTML = tiles.map((t) => `<div class="stat"><div class="lbl">${t.ico}${t.lbl}</div>
-    <div class="val" ${t.color ? `style="color:${t.color}"` : ''}>${t.val}</div><div class="hint">${esc(t.hint)}</div></div>`).join('');
-  $('#scanInfo').textContent = S.scanning ? 'Reading SMART data…' : `${S.drives.length} drive${S.drives.length === 1 ? '' : 's'} detected · updated ${ago(S.lastScan)}`;
+  $('#summary').innerHTML = tiles.map((t) => `<div class="stat"${t.tip ? ` title="${esc(t.tip)}"` : ''}><div class="lbl">${t.ico}${t.lbl}</div>
+    <div class="val"${t.live ? ' data-ago' : ''} ${t.color ? `style="color:${t.color}"` : ''}>${t.val}</div><div class="hint">${esc(t.hint)}</div></div>`).join('');
+  $('#scanInfo').textContent = scanLine();
+  $('#dockTitle').textContent = dockName() ? `${dockName()} dock` : 'Dock';
 }
+// "Last scan" and "updated …" count up every second without re-rendering anything else.
+setInterval(() => {
+  if (!S || !S.lastScan || S.scanning) return;
+  const v = $('#summary [data-ago]');
+  if (v) v.textContent = ago(S.lastScan);
+  $('#scanInfo').textContent = scanLine();
+}, 1000);
 
 function volumesHtml(d) {
   return (d.volumes || []).map((v) => {
@@ -149,7 +167,7 @@ function card(d, i) {
     ? { k: 'Endurance used', v: d.nvme ? `${d.nvme.percentage_used}%` : '–', cls: d.nvme && d.nvme.percentage_used > 80 ? 'badv' : 'okv' }
     : { k: 'Bad sectors', v: d.realloc == null && d.pending == null ? '–' : nf((d.realloc || 0) + (d.pending || 0)), cls: (d.realloc || 0) + (d.pending || 0) > 0 ? 'badv' : 'okv' };
   const tags = [
-    d.isUsb ? '<span class="tag usb">USB</span>' : `<span class="tag">${esc(d.bus || d.protocol || '')}</span>`,
+    d.isUsb ? `<span class="tag usb">${d.bay ? `Bay ${d.bay}` : 'USB'}</span>` : `<span class="tag">${esc(d.bus || d.protocol || '')}</span>`,
     d.asleep ? '<span class="tag">Asleep</span>' : '',
     isMuted(d) ? `<span class="tag muted" title="Alerts muted">${ICONS.bellOff}</span>` : '',
     tests[d.id] && tests[d.id].running ? `<span class="tag live">Testing ${100 - (tests[d.id].remaining ?? 90)}%</span>` : '',
@@ -198,7 +216,7 @@ function row(d, i) {
     <div class="r-score" title="Health score"><span class="dot"></span><b>${d.asleep || h.score == null ? '–' : h.score}</b></div>
     <div class="r-ico">${driveIcon(d)}</div>
     <div class="r-name"><h3 title="${esc(d.model)}">${esc(d.model)}</h3>
-      <p>${bytes(d.capacity)} · ${esc(d.kind || '')}${d.isUsb ? ' · USB' : (d.bus || d.protocol) && (d.bus || d.protocol) !== d.kind ? ` · ${esc(d.bus || d.protocol)}` : ''}${vols.length ? ` · ${vols.map((v) => `${esc(v.letter)}:`).join(' ')}` : ''}${speedOf(d) ? ` · R ${nf(speedOf(d).read)} / W ${nf(speedOf(d).write)} MB/s` : ''}${isMuted(d) ? ' · Alerts muted' : ''}</p></div>
+      <p>${bytes(d.capacity)} · ${esc(d.kind || '')}${d.isUsb ? ` · ${d.bay ? `Bay ${d.bay}` : 'USB'}` : (d.bus || d.protocol) && (d.bus || d.protocol) !== d.kind ? ` · ${esc(d.bus || d.protocol)}` : ''}${vols.length ? ` · ${vols.map((v) => `${esc(v.letter)}:`).join(' ')}` : ''}${speedOf(d) ? ` · R ${nf(speedOf(d).read)} / W ${nf(speedOf(d).write)} MB/s` : ''}${isMuted(d) ? ' · Alerts muted' : ''}</p></div>
     <div class="r-kpi"><span>Temp</span><b class="${tempClass(d.temp)}">${temp(d.temp)}</b></div>
     <div class="r-kpi"><span>${wear.k}</span><b class="${wear.cls}">${wear.v}</b></div>
     <div class="r-vol">${size ? `<div class="vb"><i class="${used > 0.9 ? 'full' : ''}" style="width:${Math.round(used * 100)}%"></i></div><span>${bytes(free)} free</span>` : '<span>No volume</span>'}</div>
@@ -208,6 +226,13 @@ function row(d, i) {
   </article>`;
 }
 
+function emptyBay(n, compact) {
+  return compact
+    ? `<div class="row bay-empty"><div class="r-score"><span class="dot"></span><b>–</b></div><div class="r-ico">${ICONS.hdd}</div>
+        <div class="r-name"><h3>Bay ${n} is empty</h3><p>Insert a 2.5" or 3.5" SATA drive</p></div></div>`
+    : `<div class="bay-empty"><div class="e-ico">${ICONS.hdd}</div><b>Bay ${n} is empty</b>
+        <span>Insert a 2.5" or 3.5" SATA drive. DockWatch picks it up within a few seconds.</span></div>`;
+}
 function renderDrives() {
   const list = visibleDrives();
   const el = $('#drives');
@@ -216,14 +241,21 @@ function renderDrives() {
   if (!list.length) {
     el.innerHTML = `<div class="empty"><div class="e-ico">${ICONS.drives}</div><h3>${S.drives.length ? 'No drives in the dock' : 'No drives found'}</h3>
       <p>Insert a drive into either bay, switch the dock to <b>PC</b> mode and power it on. DockWatch picks it up automatically within a few seconds.</p>
-      ${S.drives.length ? '<button class="btn" data-view-all>Show all drives</button>' : ''}</div>`;
+</div>`;
     return;
   }
   const compact = settings.density === 'compact';
   el.classList.toggle('list', compact);
   // Switching layout replays the entrance so the change is visible.
   if (el.dataset.layout !== String(compact)) { seen.clear(); el.dataset.layout = String(compact); }
-  el.innerHTML = list.map(compact ? row : card).join('');
+  const draw = compact ? row : card;
+  if (baysKnown()) {
+    // One slot per bay, in bay order, so an empty bay is visible as empty.
+    const slots = [];
+    for (let n = 1; n <= BAYS; n++) { const d = list.find((x) => x.bay === n); slots.push(d ? draw(d, n - 1) : emptyBay(n, compact)); }
+    list.filter((d) => !d.bay || d.bay > BAYS).forEach((d, i) => slots.push(draw(d, BAYS + i)));
+    el.innerHTML = slots.join('');
+  } else el.innerHTML = list.map(draw).join('');
   list.forEach((d) => seen.add(d.id));
 }
 
@@ -309,7 +341,7 @@ function overviewTab(d) {
     ['Capacity', `${bytes(d.capacity, 2)} (${nf(d.capacity)} bytes)`],
     ['Type', [d.kind, d.rotation ? `${d.rotation} rpm` : '', d.formFactor].filter(Boolean).join(' · ')],
     ['Interface', [d.sata, d.link].filter(Boolean).join(' @ ')],
-    ['Connection', `${d.isUsb ? 'USB dock' : d.bus || d.protocol}${d.diskNumber != null ? ` · Disk ${d.diskNumber}` : ''}`],
+    ['Connection', `${d.isUsb ? [dockName() ? `${dockName()} dock` : 'USB dock', bayName(d)].filter(Boolean).join(' · ') : d.bus || d.protocol}${d.diskNumber != null ? ` · Disk ${d.diskNumber}` : ''}`],
     ['Device', `${d.device} [${d.type}]`, 'mono'],
     ['SMART', d.smartEnabled === false ? 'Disabled' : d.smartPassed === false ? 'FAILED' : d.smartPassed ? 'Passed' : 'Unknown', d.smartPassed === false ? 'badv' : ''],
     ['Power cycles', d.powerCycles != null ? nf(d.powerCycles) : ''],
@@ -445,7 +477,7 @@ function renderDrawer(reset = false) {
   const tabs = [['overview', 'Overview'], ['smart', 'SMART', d.attrs.length ? `<em>${d.attrs.length}</em>` : ''], ['tests', 'Self-tests', running ? '<i class="tab-dot"></i>' : ''], ['speed', 'Speed']];
   el.innerHTML = `<div class="dw-head">
       <div class="dw-top"><div class="d-ico">${driveIcon(d)}</div>
-        <div class="c-title"><h3 title="${esc(d.model)}">${esc(d.model)}</h3><p>${[bytes(d.capacity), d.kind, d.formFactor, d.isUsb ? 'USB dock' : '', letters.map((l) => `${l}:`).join(' ')].filter(Boolean).map(esc).join(' · ')}${isMuted(d) ? ' · Alerts muted' : ''}</p></div>
+        <div class="c-title"><h3 title="${esc(d.model)}">${esc(d.model)}</h3><p>${[bytes(d.capacity), d.kind, d.formFactor, d.isUsb ? [dockName() ? `${dockName()} dock` : 'USB dock', bayName(d)].filter(Boolean).join(' ') : '', letters.map((l) => `${l}:`).join(' ')].filter(Boolean).map(esc).join(' · ')}${isMuted(d) ? ' · Alerts muted' : ''}</p></div>
         <button class="icon-btn" data-act="close" title="Close (Esc)">${ICONS.close}</button></div>
       <div class="dw-stats">${stats.map((s) => `<div><span>${s.k}</span><b class="${s.cls || ''}">${s.v}</b><em>${esc(s.s || '')}</em></div>`).join('')}</div>
       <div class="dw-bar">
@@ -537,6 +569,10 @@ function render() {
     if (adopt || !testTimers[id]) pollTest(id);
   }
   applyDensity();
+  const ver = S.app && S.app.version ? `v${S.app.version}` : '';
+  const vb = $('#verBtn'); const upd = !!(S.update && S.update.status === 'available');
+  if (vb.textContent !== ver) vb.textContent = ver;
+  vb.classList.toggle('upd', upd); vb.dataset.tip = upd ? `Version ${S.update.version} is available` : "What's new";
   renderBanner(); renderSummary(); renderDrives(); renderActivity();
   if (openId) renderDrawer();
   if (settingsOpen()) syncSettings();
@@ -560,8 +596,6 @@ document.addEventListener('click', async (e) => {
   if (!t) return;
   const d = S.drives.find((x) => x.id === (t.dataset.id && t.tagName === 'BUTTON' ? t.dataset.id : openId));
   if (t.classList.contains('card')) return openDrawer(t.dataset.id);
-  if (t.dataset.viewAll != null) { settings = await api.setSettings({ view: 'all' }); return render(); }
-  if (t.dataset.view) { settings = await api.setSettings({ view: t.dataset.view }); return render(); }
   if (t.dataset.tab) { tab = t.dataset.tab; renderDrawer(true); if (tab === 'tests' && d) pollTest(d.id, true); return; }
   if (t.dataset.open) { const r = await api.openVolume(t.dataset.open); if (!r.ok) toast(r.message || 'Could not open drive', true); return; }
   if (t.dataset.poll) { settings = await api.setSettings({ pollMinutes: Number(t.dataset.poll) }); return render(); }
@@ -580,7 +614,8 @@ document.addEventListener('click', async (e) => {
     case 'settings-close': return closeSettings();
     case 'github': return api.openUrl(REPO);
     case 'profile': return api.openUrl(AUTHOR);
-    case 'whatsnew': return api.openUrl(`${REPO}/releases/latest`);
+    case 'whatsnew': if (!settingsOpen()) openSettings(); return showSection('updates');
+    case 'notes-all': showAllNotes = true; return syncSettings();
     case 'update-later': updateLater = S.update && S.update.version; return renderBanner();
     case 'update-check': return run(api.checkUpdate());
     case 'update-install': return run(api.installUpdate());
@@ -678,6 +713,27 @@ function applyDensity() {
 }
 async function setDensity(v) { settings = await api.setSettings({ density: v }); render(); }
 
+// ---------------- release notes ----------------
+let showAllNotes = false;
+const cmpVer = (a, b) => { const x = String(a).split('.').map(Number); const y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
+function notesHtml() {
+  const app = S.app || {}; const u = S.update || {};
+  const block = (title, meta, items, cls = '') => `<div class="set-card notes${cls}"><div class="n-head"><b>${title}</b><span>${meta}</span></div>
+    <ul>${items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul></div>`;
+  let out = '';
+  if ((u.status === 'available' || u.status === 'downloading') && u.version) {
+    // Notes for a newer version come with the update (latest.json); older releases had none.
+    const items = String(u.notes || '').split('\n').map((l) => l.replace(/^\s*[-*]\s*/, '').trim()).filter((l) => l && !/release page/i.test(l));
+    out += block(`Version ${esc(u.version)}`, 'Ready to install', items.length ? items : ['Improvements and fixes'], ' next');
+  }
+  const mine = (typeof CHANGELOG !== 'undefined' ? CHANGELOG : []).filter((e) => !app.version || cmpVer(e.v, app.version) <= 0);
+  const shown = showAllNotes ? mine : mine.slice(0, 3);
+  out += shown.map((e) => block(`Version ${e.v}`, e.v === app.version ? 'Installed'
+    : new Date(`${e.date}T12:00:00`).toLocaleDateString([], { dateStyle: 'medium' }), e.items)).join('');
+  if (shown.length < mine.length) out += '<button class="btn ghost sm notes-more" data-act="notes-all">Show older versions</button>';
+  return out;
+}
+
 function syncSettings() {
   document.querySelectorAll('#sPoll button').forEach((b) => b.classList.toggle('on', Number(b.dataset.poll) === Number(settings.pollMinutes || 5)));
   if (document.activeElement !== $('#sTemp')) $('#sTemp').value = settings.unit === 'F' ? Math.round(settings.tempWarn * 9 / 5 + 32) : settings.tempWarn;
@@ -702,6 +758,8 @@ function syncSettings() {
   const yr = new Date().getFullYear();
   $('#aboutVer').textContent = `Version ${app.version || ''}${app.portable ? ' (portable)' : ''} · © ${yr > SINCE ? `${SINCE}–${yr}` : SINCE}`;
   $('#navUpdDot').hidden = u.status !== 'available';
+  const nh = notesHtml();
+  if ($('#sNotes').dataset.html !== nh) { $('#sNotes').dataset.html = nh; $('#sNotes').innerHTML = nh; }
   const btn = $('#sUpdBtn');
   const when = u.checked ? ` · checked ${ago(u.checked)}` : '';
   const txt = { checking: 'Checking GitHub…', current: `You're up to date${when}`, available: `Version ${u.version} is available`,

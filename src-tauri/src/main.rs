@@ -246,7 +246,8 @@ fn record_history(c: &Core, drives: &[Value]) {
 }
 
 fn check_alerts(app: &AppHandle, c: &Core, drives: &[Value]) {
-    let live: Vec<&Value> = drives.iter().filter(|d| d["serial"].as_str().is_some_and(|s| !s.is_empty())).collect();
+    // Only the dock's drives: the laptop's own disks are not what DockWatch watches.
+    let live: Vec<&Value> = drives.iter().filter(|d| d["isUsb"] == json!(true) && d["serial"].as_str().is_some_and(|s| !s.is_empty())).collect();
     let serials: HashSet<String> = live.iter().map(|d| d["serial"].as_str().unwrap().to_string()).collect();
     let muted: HashSet<String> = c.setting("muted").as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default();
     let say = |serial: &str, title: &str, body: &str| {
@@ -260,7 +261,7 @@ fn check_alerts(app: &AppHandle, c: &Core, drives: &[Value]) {
         if let Some(p) = prev.as_ref() {
             for d in &live {
                 let s = d["serial"].as_str().unwrap();
-                if !p.contains(s) && d["isUsb"] == json!(true) {
+                if !p.contains(s) {
                     let cap = d["capacity"].as_f64().unwrap_or(0.0);
                     let cap = if cap >= 1e12 { format!("{:.1} TB", cap / 1e12) } else { format!("{} GB", (cap / 1e9).round()) };
                     say(s, "Drive connected", &format!("{} ({cap}) — health {}%", d["model"].as_str().unwrap_or("Drive"), d["health"]["score"]));

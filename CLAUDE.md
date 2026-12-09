@@ -60,13 +60,16 @@ Task 6 done after 1.1.0: Electron backend removed (with Mohamed's OK). Next: tho
 - Keep the UI framework-free and accessible (focus rings, `prefers-reduced-motion`).
 - **Icons: Lucide only, never hand-drawn.** Add an icon to the map in `scripts/build-icons.js`, run `npm run icons`, use `ICONS.<key>`
   (or `<i data-i="key"></i>` in HTML). The app icon is `src-tauri/icons/app-icon.svg` (Lucide hard-drive); regenerate it with `npx tauri icon`.
+- Dock only: the app lists, counts and alerts on USB (dock) drives, never the laptop's own disks. Each dock drive has `bay`
+  (from the LUN at the end of the Get-Disk path) and `dock` ("SSK"); the grid has one slot per bay and shows an empty bay.
 - Two layouts: Cards and **Compact** (`settings.density`, Ctrl+L). New drive info must appear in both views.
 - Settings is a full page (`#settingsPage`, Ctrl+,): a sidebar (General, Alerts, Appearance, Updates, About) and one panel at a time of `.set-card` rows.
 - Drive drawer: header, a 4-stat strip, one toolbar row (rarer actions in the ⋯ menu), tabs; every tab uses `sec()` sections (heading + bordered card), the same look as Settings.
 
 ## Git and releases
 - Public repo: github.com/mohamedfashraf/DockWatch. Commit as the owner's git identity. **No Claude co-author trailers.**
-- Release: bump the version in package.json, tauri.conf.json and Cargo.toml, commit "Release x.y.z", push a tag `vx.y.z`.
+- Release: add an entry to `renderer/changelog.js` (the app shows it in Settings > Updates; the workflow copies it into latest.json
+  and the release notes, and fails without it), bump the version in package.json, tauri.conf.json and Cargo.toml, commit "Release x.y.z", push a tag `vx.y.z`.
   `.github/workflows/release.yml` builds and publishes the setup and portable exe. `check.yml` runs on main.
 - **In-app updates** (since 1.2.0): `tauri-plugin-updater` (native-tls, to stay small) reads
   `releases/latest/download/latest.json`, which the release workflow writes. The installer is signed with the repo

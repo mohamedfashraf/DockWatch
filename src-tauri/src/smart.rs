@@ -149,7 +149,7 @@ fn smart(env: &Env, args: &[&str], timeout: u64) -> (i32, Value, String) {
 // ---------------- Windows disk / volume mapping ----------------
 
 const PS_DISKS: &str = r#"$ErrorActionPreference='SilentlyContinue'
-$disks = @(Get-Disk | ForEach-Object { [pscustomobject]@{ n=[int]$_.Number; name="$($_.FriendlyName)"; bus="$($_.BusType)"; serial=("$($_.SerialNumber)").Trim(); size=[double]$_.Size } })
+$disks = @(Get-Disk | ForEach-Object { [pscustomobject]@{ n=[int]$_.Number; name="$($_.FriendlyName)"; bus="$($_.BusType)"; serial=("$($_.SerialNumber)").Trim(); size=[double]$_.Size; path="$($_.Path)" } })
 $parts = @(Get-Partition | Where-Object { $_.DriveLetter } | ForEach-Object { [pscustomobject]@{ n=[int]$_.DiskNumber; l="$($_.DriveLetter)" } })
 $vols = @(Get-Volume | Where-Object { $_.DriveLetter } | ForEach-Object { [pscustomobject]@{ l="$($_.DriveLetter)"; label="$($_.FileSystemLabel)"; fs="$($_.FileSystem)"; size=[double]$_.Size; free=[double]$_.SizeRemaining } })
 [pscustomobject]@{ disks=$disks; parts=$parts; vols=$vols } | ConvertTo-Json -Depth 5 -Compress"#;
@@ -157,6 +157,9 @@ $vols = @(Get-Volume | Where-Object { $_.DriveLetter } | ForEach-Object { [pscus
 struct WinDisk {
     n: i64,
     bus: String,
+    name: String,
+    // Multi-bay USB bridges (the SSK dock) expose each bay as a LUN: the path ends in &000000, &000001, ...
+    lun: Option<i64>,
     serial: String,
     volumes: Vec<Value>,
 }
@@ -171,6 +174,12 @@ fn bus_name(v: &Value) -> String {
         .to_string(),
         Err(_) => if raw.is_empty() { "Unknown".into() } else { raw },
     }
+}
+
+// \\?\scsi#disk&ven_ssk&prod_#7&8a2dfd1&0&000001#{...} -> Some(1)
+fn lun_of(path: &str) -> Option<i64> {
+    let inst = path.split('#').nth(2)?;
+    inst.rsplit('&').next()?.parse().ok()
 }
 
 fn windows_disks() -> Vec<WinDisk> {
@@ -195,7 +204,7 @@ fn windows_disks() -> Vec<WinDisk> {
                             "size": v["size"].as_f64().unwrap_or(0.0), "free": v["free"].as_f64().unwrap_or(0.0) })
                 })
                 .collect();
-            WinDisk { n, bus: bus_name(&d["bus"]), serial: s(&d["serial"]), volumes }
+            WinDisk { n, bus: bus_name(&d["bus"]), name: s(&d["name"]).trim().to_string(), lun: lun_of(&s(&d["path"])), serial: s(&d["serial"]), volumes }
         })
         .collect()
 }
@@ -507,6 +516,14 @@ pub fn collect(env: &Env, no_wake: bool) -> Vec<Value> {
         if let Some(w) = wd {
             d["bus"] = json!(w.bus);
             d["diskNumber"] = json!(w.n);
+            if w.bus == "USB" {
+                if let Some(l) = w.lun {
+                    d["bay"] = json!(l + 1);
+                }
+                if !w.name.is_empty() {
+                    d["dock"] = json!(w.name);
+                }
+            }
             d["volumes"] = json!(w.volumes);
         }
         let is_usb = match d["bus"].as_str() {
@@ -524,7 +541,9 @@ pub fn collect(env: &Env, no_wake: bool) -> Vec<Value> {
     out.sort_by(|a, b| {
         let ua = a["isUsb"].as_bool().unwrap_or(false);
         let ub = b["isUsb"].as_bool().unwrap_or(false);
-        ub.cmp(&ua).then_with(|| s(&a["device"]).cmp(&s(&b["device"])))
+        ub.cmp(&ua)
+            .then_with(|| a["bay"].as_i64().unwrap_or(99).cmp(&b["bay"].as_i64().unwrap_or(99)))
+            .then_with(|| s(&a["device"]).cmp(&s(&b["device"])))
     });
     out
 }
@@ -769,6 +788,14 @@ pub mod demo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lun_from_disk_path() {
+        let p = r"\\?\scsi#disk&ven_ssk&prod_#7&8a2dfd1&0&000001#{53f56307-b6bf-11d0-94f2-00a0c91efb8b}";
+        assert_eq!(lun_of(p), Some(1));
+        assert_eq!(lun_of(&p.replace("000001", "000000")), Some(0));
+        assert_eq!(lun_of(""), None);
+    }
 
     /// Writes and deletes a 512 MB temp file, so it only runs on request: cargo test --release -- --ignored
     /// Set DOCKWATCH_BENCH_DIR (e.g. E:\) to measure a dock drive instead of the temp folder.
