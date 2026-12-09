@@ -152,7 +152,7 @@ function card(d, i) {
     d.isUsb ? '<span class="tag usb">USB</span>' : `<span class="tag">${esc(d.bus || d.protocol || '')}</span>`,
     d.asleep ? '<span class="tag">Asleep</span>' : '',
     isMuted(d) ? `<span class="tag muted" title="Alerts muted">${ICONS.bellOff}</span>` : '',
-    tests[d.id] && tests[d.id].running ? '<span class="tag live">Testing</span>' : '',
+    tests[d.id] && tests[d.id].running ? `<span class="tag live">Testing ${100 - (tests[d.id].remaining ?? 90)}%</span>` : '',
   ].join('');
   const b = busy[d.id] && BUSY[busy[d.id]];
   const foot = b
@@ -346,7 +346,7 @@ function testTab(d) {
 function speedTab(d) {
   const sp = speedOf(d);
   const vol = (d.volumes || []).filter((v) => v.letter).sort((a, b) => (b.free || 0) - (a.free || 0))[0];
-  const running = benching[d.id];
+  const running = benching[d.id] || S.benching === d.id;
   const testing = tests[d.id] && tests[d.id].running;
   const top = sp ? Math.max(sp.read, sp.write) : 1;
   const bar = (k, v) => `<div class="sp-row"><div class="sp-k">${k}</div><div class="vb"><i style="width:${Math.max(2, Math.round((v / top) * 100))}%"></i></div><div class="sp-v">${mbps(v)}</div></div>`;
@@ -429,13 +429,50 @@ async function pollTest(id, once = false) {
   try {
     const st = await api.testStatus(id);
     const was = tests[id] && tests[id].running;
-    tests[id] = st;
+    tests[id] = { ...st, kind: (tests[id] && tests[id].kind) || st.kind, doneAt: st.running ? 0 : Date.now() };
     if (was && !st.running) { toast(`Self-test finished on ${d.model}: ${st.text || 'done'}`); api.refresh(); }
     if (openId === id && tab === 'tests') renderDrawer();
+    renderActivity();
     if (st.running) { renderDrives(); testTimers[id] = setTimeout(() => pollTest(id), 10000); }
   } catch { /* ignore */ }
   if (once) return;
 }
+
+// ---------------- running tasks (title bar) ----------------
+// Everything in progress stays visible here after the drive panel is closed.
+function activities() {
+  const out = [];
+  for (const d of S.drives) {
+    const t = tests[d.id];
+    if (t && t.running) out.push({ id: d.id, tab: 'tests', label: t.kind === 'long' ? 'Full scan' : t.kind === 'short' ? 'Quick test' : 'Self-test', pct: 100 - (t.remaining ?? 90), d });
+    if (benching[d.id] || S.benching === d.id) out.push({ id: d.id, tab: 'speed', label: 'Speed test', pct: null, d });
+    if (busy[d.id]) out.push({ id: d.id, tab: 'overview', label: busy[d.id] === 'sleep' ? 'Spinning down' : 'Waking up', pct: null, d });
+  }
+  if (S.update && S.update.status === 'downloading') out.push({ id: null, label: `Updating to ${S.update.version}`, pct: S.update.progress || 0, d: null });
+  return out;
+}
+function renderActivity() {
+  const list = activities();
+  const btn = $('#activity'); const pop = $('#activityPop');
+  if (!list.length) { btn.hidden = true; closeActivity(); return; }
+  btn.hidden = false;
+  const one = list[0];
+  const label = list.length === 1 ? `${one.label}${one.pct != null ? ` · ${one.pct}%` : ''}` : `${list.length} tasks running`;
+  const html = `${spinner}<span>${esc(label)}</span>`;
+  if (btn.dataset.html !== html) { btn.dataset.html = html; btn.innerHTML = html; btn.title = 'Show running tasks'; }
+  const items = list.map((a) => `<button class="act-item" role="menuitem" ${a.id ? `data-goto="${esc(a.id)}" data-gotab="${a.tab}"` : ''}>
+      <div class="ai-top"><b>${esc(a.label)}</b><span>${a.pct != null ? `${a.pct}%` : ''}</span></div>
+      <p>${a.d ? esc(a.d.model) : 'DockWatch restarts by itself when done'}</p>
+      <div class="progress${a.pct == null ? ' indet' : ''}"><i style="width:${a.pct ?? 30}%"></i></div></button>`).join('');
+  if (pop.dataset.html !== items) { pop.dataset.html = items; pop.innerHTML = items; }
+}
+function openActivity() {
+  const btn = $('#activity'); const pop = $('#activityPop');
+  const r = btn.getBoundingClientRect();
+  pop.style.left = `${Math.max(8, Math.min(innerWidth - 308, r.right - 300))}px`;
+  pop.classList.add('on'); btn.setAttribute('aria-expanded', 'true');
+}
+function closeActivity() { $('#activityPop').classList.remove('on'); $('#activity').setAttribute('aria-expanded', 'false'); }
 
 // ---------------- render all ----------------
 function render() {
@@ -447,8 +484,17 @@ function render() {
   else if (!env.admin) { pill.className = 'pill warn'; pill.textContent = 'Limited (not admin)'; }
   else { pill.className = 'pill ok'; pill.textContent = `Monitoring · smartctl ${env.version || ''}`; }
   $('#btnRefresh').classList.toggle('spin', !!S.scanning);
+  // Self-tests the backend is following (it keeps them while the window is closed): use the newer reading,
+  // and resume live polling in this window.
+  for (const [id, t] of Object.entries(S.tests || {})) {
+    const cur = tests[id];
+    // A test this window just saw finish wins over an older 'running' reading from the backend.
+    const adopt = !cur || (!cur.running && Date.now() - (cur.doneAt || 0) > 60000);
+    if (adopt || (cur.running && (t.remaining ?? 100) < (cur.remaining ?? 100))) tests[id] = { ...t, kind: t.kind || (cur && cur.kind) };
+    if (adopt || !testTimers[id]) pollTest(id);
+  }
   applyDensity();
-  renderBanner(); renderSummary(); renderDrives();
+  renderBanner(); renderSummary(); renderDrives(); renderActivity();
   if (openId) renderDrawer();
   if (settingsOpen()) syncSettings();
 }
@@ -457,6 +503,15 @@ function render() {
 document.addEventListener('click', async (e) => {
   const t = e.target.closest('button, a[data-act], .card, [data-open]');
   if (t && t.tagName === 'A') e.preventDefault();
+  if (!e.target.closest('#activity, #activityPop')) closeActivity();
+  if (t && t.id === 'activity') return $('#activityPop').classList.contains('on') ? closeActivity() : openActivity();
+  if (t && t.dataset.goto) {
+    closeActivity(); closeSettings();
+    if (!S.drives.some((x) => x.id === t.dataset.goto)) return;
+    openDrawer(t.dataset.goto); tab = t.dataset.gotab; renderDrawer(true);
+    if (tab === 'tests') pollTest(t.dataset.goto, true);
+    return;
+  }
   if (!t) return;
   const d = S.drives.find((x) => x.id === (t.dataset.id && t.tagName === 'BUTTON' ? t.dataset.id : openId));
   if (t.classList.contains('card')) return openDrawer(t.dataset.id);
@@ -491,7 +546,7 @@ document.addEventListener('click', async (e) => {
     case 'eject': { const r = await run(api.eject(d.id)); if (r && r.ok) closeDrawer(); return; }
     case 'test-short': case 'test-long': {
       const r = await run(api.selfTest(d.id, act === 'test-long' ? 'long' : 'short'));
-      if (r && r.ok) { tests[d.id] = { running: true, remaining: 90, text: 'Starting…' }; renderDrawer(); setTimeout(() => pollTest(d.id), 3000); }
+      if (r && r.ok) { tests[d.id] = { running: true, remaining: 90, text: 'Starting…', kind: act === 'test-long' ? 'long' : 'short' }; renderDrawer(); setTimeout(() => pollTest(d.id), 3000); }
       return;
     }
     case 'csv': return run(exportCsv(d));
@@ -503,11 +558,11 @@ document.addEventListener('click', async (e) => {
       return render();
     }
     case 'bench': {
-      benching[d.id] = true; renderDrawer();
+      benching[d.id] = true; renderDrawer(); renderActivity();
       try { await run(api.benchmark(d.id)); } finally { delete benching[d.id]; }
       S = await api.getState(); return render();
     }
-    case 'abort': await run(api.abortTest(d.id)); tests[d.id] = { running: false }; return renderDrawer();
+    case 'abort': await run(api.abortTest(d.id)); tests[d.id] = { running: false }; renderActivity(); return renderDrawer();
     default:
   }
 });
@@ -532,7 +587,7 @@ function closeSettings() {
 }
 $('#btnSettings').addEventListener('click', () => (settingsOpen() ? closeSettings() : openSettings()));
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { if ($('#drawer').classList.contains('on')) closeDrawer(); else closeSettings(); }
+  if (e.key === 'Escape') { if ($('#activityPop').classList.contains('on')) closeActivity(); else if ($('#drawer').classList.contains('on')) closeDrawer(); else closeSettings(); }
   if ((e.ctrlKey || e.metaKey) && e.key === ',') { e.preventDefault(); settingsOpen() ? closeSettings() : openSettings(); }
   if (e.key === 'F5') { e.preventDefault(); api.refresh(); }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') { e.preventDefault(); setDensity(settings.density === 'compact' ? 'comfortable' : 'compact'); }
@@ -622,6 +677,34 @@ bindSetting('#sNotify', 'notify', (el) => el.checked);
 bindSetting('#sNoWake', 'noWake', (el) => el.checked);
 bindSetting('#sTray', 'minimizeToTray', (el) => el.checked);
 bindSetting('#sLogin', 'launchAtLogin', (el) => el.checked);
+
+// ---------------- tooltips ----------------
+// Replaces the old-style native Windows tooltips: every title="" becomes a small app-styled label.
+const tip = document.createElement('div');
+tip.id = 'tip'; tip.setAttribute('role', 'tooltip');
+document.body.appendChild(tip);
+let tipFor = null; let tipTimer = null;
+function hideTip() { clearTimeout(tipTimer); tipFor = null; tip.classList.remove('on'); }
+function showTip(el) {
+  const text = el.dataset.tip;
+  if (!text || !el.isConnected) return;
+  tip.textContent = text; tip.classList.add('on');
+  const r = el.getBoundingClientRect(); const t = tip.getBoundingClientRect();
+  const below = r.bottom + 8 + t.height < innerHeight;
+  const x = Math.min(innerWidth - t.width - 8, Math.max(8, r.left + r.width / 2 - t.width / 2));
+  tip.style.left = `${Math.round(x)}px`;
+  tip.style.top = `${Math.round(below ? r.bottom + 8 : r.top - t.height - 8)}px`;
+}
+document.addEventListener('mouseover', (e) => {
+  const el = e.target.closest('[title], [data-tip]');
+  if (el === tipFor) return;
+  hideTip();
+  if (!el) return;
+  if (el.hasAttribute('title')) { el.dataset.tip = el.getAttribute('title'); el.removeAttribute('title'); }
+  tipFor = el;
+  tipTimer = setTimeout(() => showTip(el), 450);
+});
+['mousedown', 'keydown', 'wheel', 'blur'].forEach((ev) => window.addEventListener(ev, hideTip, true));
 
 // ---------------- boot ----------------
 (async () => {

@@ -44,6 +44,8 @@ struct Core {
     scanning: AtomicBool,
     tray_hint: AtomicBool,
     update_seen: Mutex<String>,
+    /// Self-tests being watched: id -> (model, "short" | "long" | ""). Lives here so it survives the window closing.
+    watch_tests: Mutex<HashMap<String, (String, String)>>,
 }
 
 type CoreState<'a> = State<'a, Arc<Core>>;
@@ -460,8 +462,17 @@ async fn scan_now(app: AppHandle) -> Value {
 
 #[tauri::command]
 async fn drive_selftest(app: AppHandle, id: String, kind: String) -> Value {
-    let env = core(&app).env(false);
-    tauri::async_runtime::spawn_blocking(move || smart::start_self_test(&env, &id, &kind)).await.unwrap_or(Value::Null)
+    let c = core(&app);
+    let env = c.env(false);
+    let (id2, kind2) = (id.clone(), kind.clone());
+    let r = tauri::async_runtime::spawn_blocking(move || smart::start_self_test(&env, &id2, &kind2)).await.unwrap_or(Value::Null);
+    if r["ok"] == json!(true) {
+        let model = find_drive(&c, &id).and_then(|d| d["model"].as_str().map(String::from)).unwrap_or_default();
+        c.watch_tests.lock().unwrap().insert(id.clone(), (model, kind.clone()));
+        c.state.lock().unwrap()["tests"][&id] = json!({ "running": true, "remaining": 90, "text": "Starting…", "kind": kind });
+        push(&app);
+    }
+    r
 }
 
 #[tauri::command]
@@ -472,8 +483,16 @@ async fn drive_teststatus(app: AppHandle, id: String) -> Value {
 
 #[tauri::command]
 async fn drive_aborttest(app: AppHandle, id: String) -> Value {
-    let env = core(&app).env(false);
-    tauri::async_runtime::spawn_blocking(move || smart::abort_self_test(&env, &id)).await.unwrap_or(Value::Null)
+    let c = core(&app);
+    let env = c.env(false);
+    let id2 = id.clone();
+    let r = tauri::async_runtime::spawn_blocking(move || smart::abort_self_test(&env, &id2)).await.unwrap_or(Value::Null);
+    c.watch_tests.lock().unwrap().remove(&id);
+    if let Some(t) = c.state.lock().unwrap()["tests"].as_object_mut() {
+        t.remove(&id);
+    }
+    push(&app);
+    r
 }
 
 #[tauri::command]
@@ -537,8 +556,12 @@ async fn drive_bench(app: AppHandle, id: String) -> Value {
     let letter = vol["letter"].as_str().unwrap_or("").to_string();
     let free = vol["free"].as_f64().unwrap_or(0.0);
     let kind = d["kind"].as_str().unwrap_or("").to_string();
+    c.state.lock().unwrap()["benching"] = json!(id); // shown in the title bar, even after the window is reopened
+    push(&app);
     let r = tauri::async_runtime::spawn_blocking(move || smart::benchmark(&env, &letter, free, &kind)).await.unwrap_or(Value::Null);
     c.benching.store(false, Ordering::SeqCst);
+    c.state.lock().unwrap()["benching"] = Value::Null;
+    push(&app);
     if r["ok"] == json!(true) {
         if let Some(serial) = d["serial"].as_str().filter(|s| !s.is_empty()) {
             let mut st = c.state.lock().unwrap();
@@ -778,6 +801,63 @@ fn start_update_checks(app: AppHandle) {
     });
 }
 
+// ---------------- self-test watch ----------------
+
+/// Follows running self-tests from the Rust side, so progress survives closing the window
+/// and a finished test is announced even when DockWatch is only in the tray.
+fn start_test_watch(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(15));
+        let c = core(&app);
+        // Pick up tests the app didn't start (started before launch, or by another tool).
+        let found: Vec<(String, String)> = c.state.lock().unwrap()["drives"].as_array().map(|a| {
+            a.iter()
+                .filter(|d| d["selfTest"]["status"]["value"].as_i64().is_some_and(|v| v >> 4 == 15))
+                .map(|d| (s(&d["id"]), s(&d["model"])))
+                .collect()
+        }).unwrap_or_default();
+        {
+            let mut w = c.watch_tests.lock().unwrap();
+            for (id, model) in found {
+                w.entry(id).or_insert((model, String::new()));
+            }
+        }
+        let watched: Vec<(String, (String, String))> = c.watch_tests.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        if watched.is_empty() {
+            continue;
+        }
+        let env = c.env(false);
+        let mut finished = false;
+        for (id, (model, kind)) in watched {
+            let mut st = smart::self_test_status(&env, &id);
+            if st["running"] == json!(true) {
+                st["kind"] = json!(kind);
+                c.state.lock().unwrap()["tests"][&id] = st;
+                continue;
+            }
+            c.watch_tests.lock().unwrap().remove(&id);
+            if let Some(t) = c.state.lock().unwrap()["tests"].as_object_mut() {
+                t.remove(&id);
+            }
+            finished = true;
+            // The open, focused window already shows a toast; otherwise tell Windows.
+            let watching = main_window(&app).is_some_and(|w| w.is_focused().unwrap_or(false));
+            if !watching {
+                let result = st["text"].as_str().unwrap_or("finished");
+                notify(&app, "Self-test finished", &format!("{model}: {result}"));
+            }
+        }
+        push(&app);
+        if finished {
+            refresh(&app, false);
+        }
+    });
+}
+
+fn s(v: &Value) -> String {
+    v.as_str().unwrap_or_default().to_string()
+}
+
 // ---------------- background loop ----------------
 
 fn start_scheduler(app: AppHandle) {
@@ -833,7 +913,7 @@ fn main() {
                 history_file,
                 env: Mutex::new(None),
                 state: Mutex::new(json!({ "drives": [], "lastScan": null, "scanning": true, "error": null, "env": null, "bench": bench,
-                    "app": { "version": app.package_info().version.to_string(), "portable": is_portable() }, "update": null })),
+                    "app": { "version": app.package_info().version.to_string(), "portable": is_portable() }, "update": null, "tests": {} })),
                 settings: Mutex::new(settings),
                 history: Mutex::new(history),
                 bench_file,
@@ -843,6 +923,7 @@ fn main() {
                 scanning: AtomicBool::new(false),
                 tray_hint: AtomicBool::new(false),
                 update_seen: Mutex::new(String::new()),
+                watch_tests: Mutex::new(HashMap::new()),
             }));
             build_tray(&handle)?;
             // Started hidden (logon task): tray only, no WebView2 until the user opens the window.
@@ -856,6 +937,7 @@ fn main() {
             if !demo {
                 start_update_checks(handle.clone());
             }
+            start_test_watch(handle.clone());
             start_scheduler(handle);
             Ok(())
         })

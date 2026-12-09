@@ -17,6 +17,7 @@
       </div>
     </div>
     <div class="tb-actions">
+      <button class="act-btn" id="activity" hidden aria-haspopup="true" aria-expanded="false" aria-controls="activityPop"></button>
       <span class="pill" id="envPill">Starting…</span>
       <button class="icon-btn" id="btnRefresh" title="Scan now (F5)" aria-label="Scan now"><i data-i="refresh"></i></button>
       <button class="icon-btn" id="btnSettings" title="Settings" aria-label="Settings"><i data-i="settings"></i></button>
@@ -107,6 +108,7 @@
     </div>
   </section>
 
+  <div class="act-pop" id="activityPop" role="menu" aria-label="Running tasks"></div>
   <div id="toasts"></div>
   <script src="icons.js"></script>
   <script src="tauri-api.js"></script>

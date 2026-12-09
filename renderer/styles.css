@@ -352,6 +352,28 @@ select option { background: var(--bg); }
 .switch input:checked + i { background: var(--fg); }
 .switch input:checked + i::after { transform: translateX(16px); }
 
+/* ---------- running tasks ---------- */
+.act-btn { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 11px; margin-right: 4px; border-radius: 999px; border: 1px solid var(--line-2);
+  background: transparent; color: var(--fg); font-size: 11.5px; font-weight: 550; font-variant-numeric: tabular-nums; white-space: nowrap; transition: background .15s; }
+.act-btn:hover, .act-btn[aria-expanded="true"] { background: var(--surface-2); }
+.act-pop { position: fixed; top: 58px; z-index: 70; width: 300px; padding: 6px; border-radius: 12px; background: var(--bg); border: 1px solid var(--line-2); box-shadow: var(--shadow);
+  opacity: 0; visibility: hidden; transition: opacity .12s, visibility 0s .12s; }
+.act-pop.on { opacity: 1; visibility: visible; transition: opacity .12s; }
+.act-item { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 10px 12px; border-radius: 8px; color: var(--fg); font: inherit; }
+.act-item:hover { background: var(--surface-2); }
+.act-item + .act-item { margin-top: 2px; }
+.ai-top { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; }
+.ai-top span { color: var(--fg-2); font-variant-numeric: tabular-nums; }
+.act-item p { margin: 2px 0 8px; font-size: 11.5px; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.act-item .progress { margin: 0; }
+.act-item .progress.indet { margin: 0; }
+
+/* ---------- tooltip ---------- */
+#tip { position: fixed; left: 0; top: 0; z-index: 90; pointer-events: none; max-width: 260px; padding: 6px 9px; border-radius: 7px;
+  background: var(--invert-bg); color: var(--invert-fg); font-size: 11.5px; font-weight: 500; line-height: 1.35; box-shadow: var(--shadow);
+  opacity: 0; transition: opacity .12s; }
+#tip.on { opacity: 1; }
+
 /* ---------- toasts ---------- */
 #toasts { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 80; display: grid; gap: 8px; justify-items: center; }
 .toast { padding: 10px 16px; border-radius: 10px; background: var(--invert-bg); color: var(--invert-fg); box-shadow: var(--shadow); font-size: 12.5px; font-weight: 500; animation: tin .25s ease both; max-width: 560px; }
