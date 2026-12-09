@@ -61,7 +61,8 @@ Task 6 done after 1.1.0: Electron backend removed (with Mohamed's OK). Next: tho
 - **Icons: Lucide only, never hand-drawn.** Add an icon to the map in `scripts/build-icons.js`, run `npm run icons`, use `ICONS.<key>`
   (or `<i data-i="key"></i>` in HTML). The app icon is `src-tauri/icons/app-icon.svg` (Lucide hard-drive); regenerate it with `npx tauri icon`.
 - Two layouts: Cards and **Compact** (`settings.density`, Ctrl+L). New drive info must appear in both views.
-- Settings is a full page (`#settingsPage`, Ctrl+,) with grouped cards: Monitoring, Alerts, Appearance, Startup, Updates & about.
+- Settings is a full page (`#settingsPage`, Ctrl+,): a sidebar (General, Alerts, Appearance, Updates, About) and one panel at a time of `.set-card` rows.
+- Drive drawer: header, a 4-stat strip, one toolbar row (rarer actions in the ⋯ menu), tabs; every tab uses `sec()` sections (heading + bordered card), the same look as Settings.
 
 ## Git and releases
 - Public repo: github.com/mohamedfashraf/DockWatch. Commit as the owner's git identity. **No Claude co-author trailers.**

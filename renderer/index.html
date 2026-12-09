@@ -53,57 +53,84 @@
   <aside class="drawer" id="drawer" aria-hidden="true"></aside>
 
   <section class="page" id="settingsPage" tabindex="-1" aria-hidden="true" aria-labelledby="setTitle">
-    <div class="page-inner">
-      <div class="page-head">
-        <button class="icon-btn" data-act="settings-close" title="Back to drives (Esc)" aria-label="Back to drives"><i data-i="back"></i></button>
+    <div class="set-wrap">
+      <nav class="set-nav" aria-label="Settings sections">
+        <button class="set-back" data-act="settings-close" title="Back to drives (Esc)"><i data-i="back"></i>Drives</button>
         <h2 id="setTitle">Settings</h2>
-      </div>
+        <button data-sec="general" class="on" aria-current="page"><i data-i="sliders"></i>General</button>
+        <button data-sec="alerts"><i data-i="bell"></i>Alerts</button>
+        <button data-sec="appearance"><i data-i="palette"></i>Appearance</button>
+        <button data-sec="updates"><i data-i="update"></i>Updates<span class="nav-dot" id="navUpdDot" hidden></span></button>
+        <button data-sec="about"><i data-i="info"></i>About</button>
+      </nav>
 
-      <h3 class="grp">Monitoring</h3>
-      <div class="set-card">
-        <div class="set-row"><div><b>Check drives every</b><span>How often DockWatch reads SMART data in the background</span></div>
-          <div class="seg small" id="sPoll" role="group" aria-label="Check drives every"><button data-poll="1">1 min</button><button data-poll="5">5 min</button><button data-poll="15">15 min</button><button data-poll="30">30 min</button><button data-poll="60">1 hour</button></div></div>
-        <div class="set-row"><div><b>Let sleeping drives sleep</b><span>Background checks skip drives the dock has spun down</span></div>
-          <label class="switch"><input type="checkbox" id="sNoWake" aria-label="Let sleeping drives sleep" /><i></i></label></div>
-      </div>
+      <div class="set-main">
+        <div class="set-panel on" data-panel="general">
+          <h3>General</h3><p class="set-lead">How DockWatch watches your drives.</p>
+          <div class="set-card">
+            <div class="set-row"><div><b>Check drives every</b><span>How often SMART data is read in the background</span></div>
+              <div class="seg small" id="sPoll" role="group" aria-label="Check drives every"><button data-poll="1">1 min</button><button data-poll="5">5 min</button><button data-poll="15">15 min</button><button data-poll="30">30 min</button><button data-poll="60">1 h</button></div></div>
+            <div class="set-row"><div><b>Let sleeping drives sleep</b><span>Skip drives the dock has spun down</span></div>
+              <label class="switch"><input type="checkbox" id="sNoWake" aria-label="Let sleeping drives sleep" /><i></i></label></div>
+            <div class="set-row"><div><b>Keep running in the tray</b><span>Closing the window keeps watching, using about 5 MB</span></div>
+              <label class="switch"><input type="checkbox" id="sTray" aria-label="Keep running in the tray" /><i></i></label></div>
+            <div class="set-row"><div><b>Start with Windows</b><span>Opens quietly in the tray when you sign in</span></div>
+              <label class="switch"><input type="checkbox" id="sLogin" aria-label="Start with Windows" /><i></i></label></div>
+          </div>
+        </div>
 
-      <h3 class="grp">Alerts</h3>
-      <div class="set-card">
-        <div class="set-row"><div><b>Desktop notifications</b><span>Hot drives, new bad sectors, drives connected or removed</span></div>
-          <label class="switch"><input type="checkbox" id="sNotify" aria-label="Desktop notifications" /><i></i></label></div>
-        <div class="set-row"><div><b>Temperature warning</b><span>Alert when a drive reaches this temperature</span></div>
-          <div class="num"><input type="number" id="sTemp" min="35" max="70" step="1" aria-label="Temperature warning in degrees" /><em id="sTempUnit">°C</em></div></div>
-        <div class="set-row"><div><b>Muted drives</b><span id="sMutedTxt">None. Mute a drive from its details panel.</span></div>
-          <button class="btn" data-act="unmute-all" id="sUnmute">Unmute all</button></div>
-      </div>
+        <div class="set-panel" data-panel="alerts">
+          <h3>Alerts</h3><p class="set-lead">When DockWatch should tell you something.</p>
+          <div class="set-card">
+            <div class="set-row"><div><b>Desktop notifications</b><span>Heat, new bad sectors, drives added or removed</span></div>
+              <label class="switch"><input type="checkbox" id="sNotify" aria-label="Desktop notifications" /><i></i></label></div>
+            <div class="set-row"><div><b>Temperature warning</b><span>Alert when a drive reaches this temperature</span></div>
+              <div class="num"><input type="number" id="sTemp" min="35" max="70" step="1" aria-label="Temperature warning" /><em id="sTempUnit">°C</em></div></div>
+          </div>
+          <h4 class="set-sub">Muted drives</h4>
+          <div class="set-card" id="sMutedList"></div>
+        </div>
 
-      <h3 class="grp">Appearance</h3>
-      <div class="set-card">
-        <div class="set-row"><div><b>Theme</b><span>Auto follows Windows</span></div>
-          <div class="seg small" id="sTheme" role="group" aria-label="Theme"><button data-theme="system">Auto</button><button data-theme="dark">Black</button><button data-theme="light">White</button></div></div>
-        <div class="set-row"><div><b>Layout</b><span>Compact fits more drives on a small screen (Ctrl+L)</span></div>
-          <div class="seg small" id="sDensity" role="group" aria-label="Layout"><button data-density="comfortable">Cards</button><button data-density="compact">Compact</button></div></div>
-        <div class="set-row"><div><b>Temperature unit</b><span>Used everywhere in the app</span></div>
-          <div class="seg small" id="sUnit" role="group" aria-label="Temperature unit"><button data-unit="C">°C</button><button data-unit="F">°F</button></div></div>
-      </div>
+        <div class="set-panel" data-panel="appearance">
+          <h3>Appearance</h3><p class="set-lead">How DockWatch looks.</p>
+          <div class="set-card">
+            <div class="set-row"><div><b>Theme</b><span>Auto follows Windows</span></div>
+              <div class="seg small" id="sTheme" role="group" aria-label="Theme"><button data-theme="system">Auto</button><button data-theme="dark">Black</button><button data-theme="light">White</button></div></div>
+            <div class="set-row"><div><b>Layout</b><span>Compact fits more drives (Ctrl+L)</span></div>
+              <div class="seg small" id="sDensity" role="group" aria-label="Layout"><button data-density="comfortable">Cards</button><button data-density="compact">Compact</button></div></div>
+            <div class="set-row"><div><b>Temperature unit</b><span>Used everywhere in the app</span></div>
+              <div class="seg small" id="sUnit" role="group" aria-label="Temperature unit"><button data-unit="C">°C</button><button data-unit="F">°F</button></div></div>
+          </div>
+        </div>
 
-      <h3 class="grp">Startup</h3>
-      <div class="set-card">
-        <div class="set-row"><div><b>Keep running in the tray</b><span>Closing the window keeps monitoring; it uses about 5 MB</span></div>
-          <label class="switch"><input type="checkbox" id="sTray" aria-label="Keep running in the tray" /><i></i></label></div>
-        <div class="set-row"><div><b>Start with Windows</b><span>Opens hidden in the tray when you sign in</span></div>
-          <label class="switch"><input type="checkbox" id="sLogin" aria-label="Start with Windows" /><i></i></label></div>
-      </div>
+        <div class="set-panel" data-panel="updates">
+          <h3>Updates</h3><p class="set-lead">New versions come from GitHub and are signed.</p>
+          <div class="set-card">
+            <div class="set-row"><div><b id="sVer">DockWatch</b><span id="sUpdTxt">Checks GitHub for new versions</span></div>
+              <button class="btn" data-act="update-check" id="sUpdBtn">Check for updates</button></div>
+            <div class="set-row"><div><b>Check automatically</b><span>Every few hours. You choose when to install.</span></div>
+              <label class="switch"><input type="checkbox" id="sAuto" aria-label="Check for updates automatically" /><i></i></label></div>
+            <div class="set-row"><div><b>Release notes</b><span>What changed in each version</span></div>
+              <button class="btn ghost" data-act="whatsnew"><i data-i="external"></i>Open</button></div>
+          </div>
+        </div>
 
-      <h3 class="grp">Updates &amp; about</h3>
-      <div class="set-card">
-        <div class="set-row"><div><b id="sVer">DockWatch</b><span id="sUpdTxt">Checks GitHub for new versions</span></div>
-          <button class="btn" data-act="update-check" id="sUpdBtn">Check for updates</button></div>
-        <div class="set-row"><div><b>Check for updates automatically</b><span>Every few hours; you choose when to install</span></div>
-          <label class="switch"><input type="checkbox" id="sAuto" aria-label="Check for updates automatically" /><i></i></label></div>
-        <div class="set-row"><div><b>smartmontools</b><span id="sSmart">–</span></div></div>
-        <div class="set-row"><div><b>Made by <a href="#" class="link" data-act="profile" title="Open github.com/mohamedfashraf">@mohamedfashraf</a></b><span id="sCopy">© 2026 · free and open source (MIT) · icons by Lucide</span></div>
-          <button class="btn ghost" data-act="github" title="Open the DockWatch repository"><i data-i="external"></i>GitHub</button></div>
+        <div class="set-panel" data-panel="about">
+          <div class="about-hero">
+            <div class="about-logo"><i data-i="logo"></i></div>
+            <div><h3>DockWatch</h3><p id="aboutVer">Version</p></div>
+          </div>
+          <p class="about-by">Made by <a href="#" class="link" data-act="profile" title="Open github.com/mohamedfashraf">@mohamedfashraf</a></p>
+          <div class="about-links">
+            <button class="btn" data-act="github"><i data-i="external"></i>GitHub</button>
+            <button class="btn" data-act="issue"><i data-i="bug"></i>Report a problem</button>
+          </div>
+          <div class="set-card">
+            <div class="kv-row"><span>smartmontools</span><b id="sSmart">–</b></div>
+            <div class="kv-row"><span>Licence</span><b>Free and open source (MIT)</b></div>
+            <div class="kv-row"><span>Icons</span><b>Lucide (ISC)</b></div>
+          </div>
+        </div>
       </div>
     </div>
   </section>

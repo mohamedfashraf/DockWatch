@@ -236,7 +236,14 @@ function openDrawer(id) {
   if (d && d.serial) api.history(d.serial).then((h) => { histCache[d.serial] = h; if (openId === id && tab === 'overview') renderDrawer(); });
   pollTest(id, true);
 }
-function closeDrawer() { openId = null; $('#drawer').classList.remove('on'); $('#scrim').classList.remove('on'); }
+function setMenu(on) {
+  menuOpen = on;
+  const m = $('#drawer .menu'); const b = $('#drawer [data-act="more"]');
+  if (m) m.classList.toggle('on', on);
+  if (b) b.setAttribute('aria-expanded', String(on));
+  if (on && m && m.firstElementChild) m.firstElementChild.focus();
+}
+function closeDrawer() { menuOpen = false; openId = null; $('#drawer').classList.remove('on'); $('#scrim').classList.remove('on'); }
 
 // Average into at most `max` buckets so a 30-day range stays a light SVG.
 function downsample(pts, max = 360) {
@@ -278,49 +285,60 @@ function tempChart(points) {
     <div class="chart-meta"><span>Min <b>${temp(Math.min(...rt))}</b></span><span>Max <b>${temp(Math.max(...rt))}</b></span><span>Now <b>${temp(rt[rt.length - 1])}</b></span><span>${raw.length} samples</span></div>`;
 }
 
+// One section style for the whole drawer: a small heading, then a bordered card (same as Settings).
+const sec = (title, body, right = '', cls = '') => `<section class="sec"><div class="sec-h"><h4>${title}</h4>${right}</div><div class="sec-card${cls ? ` ${cls}` : ''}">${body}</div></section>`;
+const kvRows = (rows) => rows.filter((r) => r[1] != null && r[1] !== '').map(([k, v, c]) => `<div class="kv-row"><span>${k}</span><b class="${c || ''}">${esc(v)}</b></div>`).join('');
+const fmtMin = (m) => (m >= 90 ? `${Math.round(m / 60)} hours` : `${m} minutes`);
+
 function overviewTab(d) {
   const h = d.health;
+  const bad = h.level === 'bad';
   const issues = h.issues.length
-    ? h.issues.map((m) => `<div class="issue ${h.level === 'bad' ? 'bad' : ''}"><span>${esc(m)}</span></div>`).join('')
-    : '<div class="issue ok"><span>All SMART indicators look normal. Keep a backup anyway — drives can fail without warning.</span></div>';
-  const nv = d.nvme ? `<div class="panel"><h4>NVMe health</h4><div class="nv-grid">
-      <div class="kpi"><div class="k">Spare</div><div class="v">${d.nvme.available_spare}%</div></div>
-      <div class="kpi"><div class="k">Endurance used</div><div class="v">${d.nvme.percentage_used}%</div></div>
-      <div class="kpi"><div class="k">Media errors</div><div class="v">${nf(d.nvme.media_errors)}</div></div>
-      <div class="kpi"><div class="k">Data read</div><div class="v">${bytes((d.nvme.data_units_read || 0) * 512000)}</div></div>
-      <div class="kpi"><div class="k">Data written</div><div class="v">${bytes((d.nvme.data_units_written || 0) * 512000)}</div></div>
-      <div class="kpi"><div class="k">Unsafe shutdowns</div><div class="v">${nf(d.nvme.unsafe_shutdowns)}</div></div></div></div>` : '';
+    ? h.issues.map((m) => `<div class="note-row${bad ? ' bad' : ''}">${bad ? ICONS.alert : ICONS.info}<span>${esc(m)}</span></div>`).join('')
+    : `<div class="note-row">${ICONS.check}<span>No problems found. Keep a backup anyway: drives can fail without warning.</span></div>`;
+  const nv = d.nvme ? sec('NVMe health', `<div class="mini-grid">
+      <div><span>Spare</span><b>${d.nvme.available_spare}%</b></div>
+      <div><span>Endurance used</span><b class="${d.nvme.percentage_used > 80 ? 'badv' : ''}">${d.nvme.percentage_used}%</b></div>
+      <div><span>Media errors</span><b class="${d.nvme.media_errors > 0 ? 'badv' : ''}">${nf(d.nvme.media_errors)}</b></div>
+      <div><span>Data read</span><b>${bytes((d.nvme.data_units_read || 0) * 512000)}</b></div>
+      <div><span>Data written</span><b>${bytes((d.nvme.data_units_written || 0) * 512000)}</b></div>
+      <div><span>Unsafe shutdowns</span><b>${nf(d.nvme.unsafe_shutdowns)}</b></div></div>`, '', 'flush') : '';
   const written = d.attrs.find((a) => a.id === 241);
-  const rows = [
-    ['Model family', d.family], ['Serial number', d.serial, 'mono'], ['Firmware', d.firmware, 'mono'], ['Capacity', `${bytes(d.capacity, 2)} (${nf(d.capacity)} bytes)`],
-    ['Type', [d.kind, d.rotation ? `${d.rotation} rpm` : '', d.formFactor].filter(Boolean).join(' · ')], ['Interface', [d.sata, d.link].filter(Boolean).join(' @ ')],
-    ['Connection', `${d.isUsb ? 'USB dock' : d.bus || d.protocol}${d.diskNumber != null ? ` · Disk ${d.diskNumber}` : ''} · ${d.device} [${d.type}]`, 'mono'],
-    ['SMART', d.smartEnabled === false ? 'Disabled' : d.smartPassed === false ? 'FAILED' : d.smartPassed ? 'Passed' : 'Unknown'],
-    ['Powered on', d.powerOnHours != null ? `${nf(d.powerOnHours)} hours (${hours(d.powerOnHours)})` : '–'],
+  const details = kvRows([
+    ['Model family', d.family], ['Serial number', d.serial, 'mono'], ['Firmware', d.firmware, 'mono'],
+    ['Capacity', `${bytes(d.capacity, 2)} (${nf(d.capacity)} bytes)`],
+    ['Type', [d.kind, d.rotation ? `${d.rotation} rpm` : '', d.formFactor].filter(Boolean).join(' · ')],
+    ['Interface', [d.sata, d.link].filter(Boolean).join(' @ ')],
+    ['Connection', `${d.isUsb ? 'USB dock' : d.bus || d.protocol}${d.diskNumber != null ? ` · Disk ${d.diskNumber}` : ''}`],
+    ['Device', `${d.device} [${d.type}]`, 'mono'],
+    ['SMART', d.smartEnabled === false ? 'Disabled' : d.smartPassed === false ? 'FAILED' : d.smartPassed ? 'Passed' : 'Unknown', d.smartPassed === false ? 'badv' : ''],
+    ['Power cycles', d.powerCycles != null ? nf(d.powerCycles) : ''],
     ...(written && d.kind === 'SSD' ? [['Total written', bytes(written.raw * 512)]] : []),
-  ].filter((r) => r[1]);
-  return `<div class="panel"><h4>Assessment <span class="score" style="${h.level === 'bad' ? 'color:var(--danger)' : ''}">${h.score ?? '–'} / 100 · ${esc(h.label)}</span></h4><div class="issues">${issues}</div></div>
-    <div class="panel"><h4>Temperature history ${rangeSeg()}</h4>${tempChart(histCache[d.serial])}</div>${nv}
-    <div class="panel"><h4>Drive info</h4><dl class="kv">${rows.map(([k, v, c]) => `<dt>${k}</dt><dd class="${c || ''}">${esc(v)}</dd>`).join('')}</dl></div>
-    ${d.volumes && d.volumes.length ? `<div class="panel"><h4>Volumes</h4><div class="vols">${volumesHtml(d)}</div></div>` : ''}`;
+  ]);
+  return sec('Health', issues)
+    + sec('Temperature', tempChart(histCache[d.serial]), rangeSeg(), 'pad')
+    + nv
+    + (d.volumes && d.volumes.length ? sec('Volumes', `<div class="vols">${volumesHtml(d)}</div>`, '', 'pad') : '')
+    + sec('Details', details);
 }
 
 const CRITICAL = new Set([5, 10, 184, 187, 188, 196, 197, 198, 201]);
 function smartTab(d) {
   if (!d.attrs.length) {
-    return d.nvme ? '<p class="muted">NVMe drives report health through the log shown on the Overview tab instead of numbered attributes.</p>'
-      : '<p class="muted">The dock did not pass SMART attributes through for this drive.</p>';
+    return sec('SMART attributes', `<p class="sec-empty">${d.nvme ? 'NVMe drives report health through a log instead of numbered attributes. See NVMe health on the Overview tab.' : d.asleep ? 'The drive is asleep. Wake it to read its attributes.' : 'The dock did not pass SMART attributes through for this drive.'}</p>`);
   }
   const rows = d.attrs.map((a) => {
     const failing = a.failed === 'now' || (a.thresh > 0 && a.value <= a.thresh);
     const flagged = !failing && CRITICAL.has(a.id) && a.raw > 0;
     const cls = failing ? 'fail' : flagged ? 'flag' : '';
     const dot = failing ? 'bad' : flagged ? 'warn' : '';
-    return `<tr class="${cls}"><td><span class="sd ${dot}"></span></td><td class="n">${a.id}</td><td>${esc(a.name)}${a.prefail ? '<span class="pf">PRE-FAIL</span>' : ''}</td>
+    return `<tr class="${cls}"><td><span class="sd ${dot}"></span></td><td class="n">${a.id}</td><td>${esc(a.name)}${a.prefail ? '<span class="pf" title="Pre-failure attribute: predicts failure">PRE-FAIL</span>' : ''}</td>
       <td class="n">${a.value}</td><td class="n">${a.worst}</td><td class="n">${a.thresh}</td><td class="n" title="${esc(a.rawStr)}">${esc(a.id === 194 || a.id === 190 ? temp(a.raw) : nf(a.raw))}</td></tr>`;
   }).join('');
-  return `<div class="panel" style="padding:12px 8px"><table class="attrs"><thead><tr><th></th><th style="text-align:right">ID</th><th>Attribute</th><th style="text-align:right">Value</th><th style="text-align:right">Worst</th><th style="text-align:right">Thresh</th><th style="text-align:right">Raw</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <p class="muted tiny">Value/Worst are normalized (higher is better); a drive fails an attribute when Value drops to Thresh. Highlighted rows are the counters that best predict failure.</p>`;
+  const flagged = d.attrs.filter((a) => CRITICAL.has(a.id) && a.raw > 0).length;
+  return sec(`${d.attrs.length} attributes`, `<table class="attrs"><thead><tr><th></th><th class="n">ID</th><th>Attribute</th><th class="n">Value</th><th class="n">Worst</th><th class="n">Thresh</th><th class="n">Raw</th></tr></thead><tbody>${rows}</tbody></table>`,
+    flagged ? `<span class="sec-meta">${flagged} to watch</span>` : '', 'flush')
+    + `<p class="foot">Value and Worst are normalized: higher is better. An attribute fails when Value drops to Thresh. Bold rows are the counters that best predict failure.${d.attrs.some((a) => a.id === 199 && a.raw > 0) ? ' CRC errors (199) almost always mean the cable or dock, not the disk.' : ''}</p>`;
 }
 
 function testTab(d) {
@@ -328,19 +346,22 @@ function testTab(d) {
   const p = d.selfTest.polling || {};
   const running = t && t.running;
   const pct = running ? 100 - (t.remaining ?? 90) : 0;
-  const live = running ? `<div class="live-test"><div class="lt-top"><div><div class="tiny">SELF-TEST RUNNING</div><div class="pct">${pct}%</div></div><button class="btn danger" data-act="abort">${ICONS.stop}Abort</button></div>
+  const off = running || d.asleep;
+  const why = d.asleep ? 'Wake the drive to run a test.' : running ? 'A test is already running.' : '';
+  const live = running ? sec('Running now', `<div class="live">
+      <div class="live-top"><div><b>${t.kind === 'long' ? 'Full surface scan' : t.kind === 'short' ? 'Quick test' : 'Self-test'}</b><span>${esc(t.text || 'In progress')}. The drive stays usable.</span></div>
+        <div class="live-pct">${pct}%</div></div>
       <div class="progress"><i style="width:${pct}%"></i></div>
-      <div class="tiny">${esc(t.text || '')} · the drive stays usable meanwhile</div></div>` : '';
+      <div class="live-foot"><button class="btn sm danger" data-act="abort">${ICONS.stop}Stop test</button></div></div>`, '', 'pad') : '';
+  const runCard = sec('Run a test', `
+    <div class="act-row"><div><b>Quick test</b><span>Electronics, heads and a sample of the surface · about ${p.short || 2} min</span></div>
+      <button class="btn sm primary" data-act="test-short" ${off ? 'disabled' : ''}>${ICONS.play}Run</button></div>
+    <div class="act-row"><div><b>Full surface scan</b><span>Reads every sector · about ${p.extended ? fmtMin(p.extended) : 'several hours'}, keep the dock powered</span></div>
+      <button class="btn sm" data-act="test-long" ${off ? 'disabled' : ''}>${ICONS.play}Run</button></div>`, why && !running ? `<span class="sec-meta">${why}</span>` : '');
   const log = d.selfTest.log.length
-    ? `<table class="attrs"><thead><tr><th></th><th>Test</th><th>Result</th><th style="text-align:right">At hour</th></tr></thead><tbody>${d.selfTest.log.map((e) => `<tr><td><span class="sd ${e.passed ? '' : 'bad'}"></span></td><td>${esc(e.type)}</td><td>${esc(e.result)}</td><td class="n">${nf(e.hours)}</td></tr>`).join('')}</tbody></table>`
-    : '<p class="muted">No self-tests recorded on this drive yet.</p>';
-  return `${live}<div class="tests">
-    <div class="test-card"><b>Quick test</b><p>Checks electronics, heads and a sample of the surface. About ${p.short || 2} minutes.</p>
-      <button class="btn primary" data-act="test-short" ${running || d.asleep ? 'disabled' : ''}>${ICONS.play}Run quick test</button></div>
-    <div class="test-card"><b>Full surface scan</b><p>Reads every sector to find weak spots. About ${p.extended ? (p.extended >= 90 ? `${Math.round(p.extended / 60)} hours` : `${p.extended} minutes`) : 'several hours'} — keep the dock powered.</p>
-      <button class="btn" data-act="test-long" ${running || d.asleep ? 'disabled' : ''}>${ICONS.play}Run full scan</button></div></div>
-    <div class="panel"><h4>Self-test log</h4>${log}</div>
-    <p class="muted tiny">Tests run inside the drive's own firmware. Some USB bridges cancel long tests when the dock sleeps — disable sleep in Windows power settings during a full scan.</p>`;
+    ? sec('History', `<table class="attrs"><thead><tr><th></th><th>Test</th><th>Result</th><th class="n">At hour</th></tr></thead><tbody>${d.selfTest.log.map((e) => `<tr class="${e.passed ? '' : 'fail'}"><td><span class="sd ${e.passed ? '' : 'bad'}"></span></td><td>${esc(e.type)}</td><td>${esc(e.result)}</td><td class="n">${nf(e.hours)}</td></tr>`).join('')}</tbody></table>`, '', 'flush')
+    : sec('History', '<p class="sec-empty">No self-tests recorded on this drive yet.</p>');
+  return `${live}${runCard}${log}<p class="foot">Tests run inside the drive's own firmware, so you can close DockWatch. Some USB docks cancel long tests when they sleep: turn off sleep in Windows power settings during a full scan.</p>`;
 }
 
 function speedTab(d) {
@@ -350,16 +371,15 @@ function speedTab(d) {
   const testing = tests[d.id] && tests[d.id].running;
   const top = sp ? Math.max(sp.read, sp.write) : 1;
   const bar = (k, v) => `<div class="sp-row"><div class="sp-k">${k}</div><div class="vb"><i style="width:${Math.max(2, Math.round((v / top) * 100))}%"></i></div><div class="sp-v">${mbps(v)}</div></div>`;
-  const result = sp
-    ? `<div class="panel"><h4>Last result <span class="score">${esc(sp.letter)}: · ${new Date(sp.t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span></h4>
-        ${bar('Sequential read', sp.read)}${bar('Sequential write', sp.write)}
-        <p class="muted tiny">${esc(speedHint(d, sp))}</p></div>`
-    : '<div class="panel"><h4>Last result</h4><p class="muted">No speed test yet for this drive.</p></div>';
   const why = !vol ? 'Needs a volume with a drive letter.' : d.asleep ? 'Wake the drive first.' : testing ? 'Wait for the self-test to finish.' : '';
-  return `<div class="test-card sp-run"><div><b>Sequential speed test</b><p>Writes a 512 MB temporary file to ${vol ? `${esc(vol.letter)}:` : 'the drive'}, reads it back with Windows caching off, then deletes it. Your files are not touched. Takes 5–30 seconds.</p>
-      ${why ? `<p class="tiny muted">${why}</p>` : ''}</div>
-      <button class="btn primary" data-act="bench" ${running || why ? 'disabled' : ''}>${ICONS.gauge}${running ? 'Testing…' : 'Run speed test'}</button></div>
-    ${running ? '<div class="progress indet"><i></i></div>' : ''}${result}`;
+  const run = sec('Speed test', `<div class="act-row"><div><b>Sequential read and write</b><span>${vol ? `512 MB temporary file on ${esc(vol.letter)}:, deleted afterwards. Your files are not touched.` : 'Writes a 512 MB temporary file, then deletes it.'} · 5–30 s</span></div>
+      <button class="btn sm primary" data-act="bench" ${running || why ? 'disabled' : ''}>${running ? `${spinner}Testing…` : `${ICONS.gauge}Run`}</button></div>
+    ${running ? '<div class="progress indet"><i></i></div>' : ''}`, why ? `<span class="sec-meta">${why}</span>` : '');
+  const result = sp
+    ? sec('Last result', `${bar('Read', sp.read)}${bar('Write', sp.write)}<p class="hint">${esc(speedHint(d, sp))}</p>`,
+      `<span class="sec-meta">${esc(sp.letter)}: · ${new Date(sp.t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span>`, 'pad')
+    : sec('Last result', '<p class="sec-empty">No speed test yet for this drive.</p>');
+  return run + result;
 }
 function speedHint(d, sp) {
   // USB 2 caps reads near 40 MB/s; writes are slower anyway with caching off, so judge by reads.
@@ -396,29 +416,52 @@ async function exportCsv(d) {
   return api.saveFile(name, csvFor(d, hist));
 }
 
+let menuOpen = false;
 function renderDrawer(reset = false) {
   if (!openId) return;
   const d = S.drives.find((x) => x.id === openId);
   const el = $('#drawer');
-  if (!d) { el.innerHTML = '<div class="drawer-head"><p class="muted">This drive was disconnected.</p></div>'; return; }
+  if (!d) { el.innerHTML = `<div class="dw-head"><div class="dw-top"><div class="c-title"><h3>Drive disconnected</h3><p>It was unplugged or the dock was turned off.</p></div><button class="icon-btn" data-act="close" title="Close (Esc)">${ICONS.close}</button></div></div>`; return; }
+  if (reset) menuOpen = false;
   const scroll = reset ? 0 : ($('.drawer-body', el) || {}).scrollTop || 0;
-  const letters = (d.volumes || []).map((v) => v.letter);
-  el.innerHTML = `<div class="drawer-head">
-      <div class="dh-top"><div class="d-ico">${driveIcon(d)}</div><div class="c-title"><h3>${esc(d.model)}</h3><p>${bytes(d.capacity)} · ${esc(d.kind)} · ${esc(d.serial)}</p></div>
-        <div style="--lvl:var(--${d.asleep ? 'unknown' : d.health.level})">${ring(d.asleep ? null : d.health.score, 64)}</div>
-        <button class="icon-btn" data-act="close" style="-webkit-app-region:no-drag">${ICONS.close}</button></div>
-      <div class="dh-actions">
-        ${letters.map((l) => `<button class="btn" data-open="${l}">${ICONS.folder}Open ${l}:</button>`).join('')}
-        ${d.kind !== 'NVMe' && !d.asleep ? `<button class="btn" data-act="sleep" ${busy[d.id] ? 'disabled' : ''}>${busy[d.id] === 'sleep' ? `${spinner}Spinning down…` : `${ICONS.moon}Spin down`}</button>` : ''}
-        ${d.isUsb ? `<button class="btn" data-act="eject">${ICONS.eject}Safely eject</button>` : ''}
-        <button class="btn" data-act="csv" title="Save SMART data and history as CSV">${ICONS.download}Export CSV</button>
-        ${d.serial ? `<button class="btn" data-act="mute" aria-pressed="${isMuted(d)}" title="${isMuted(d) ? 'Alerts for this drive are off' : 'Stop notifications for this drive'}">${isMuted(d) ? `${ICONS.bellOff}Alerts muted` : `${ICONS.bell}Mute alerts`}</button>` : ''}
-        ${d.asleep ? `<button class="btn primary" data-act="wake" ${busy[d.id] ? 'disabled' : ''}>${busy[d.id] === 'wake' ? `${spinner}Waking up…` : `${ICONS.power}Wake & read`}</button>` : ''}
+  const h = d.health;
+  const letters = (d.volumes || []).map((v) => v.letter).filter(Boolean);
+  const sectors = (d.realloc || 0) + (d.pending || 0);
+  const stats = [
+    { k: 'Health', v: d.asleep ? 'Asleep' : h.score ?? '–', s: d.asleep ? 'Wake to read' : h.label, cls: !d.asleep && h.level === 'bad' ? 'badv' : '' },
+    { k: 'Temperature', v: d.asleep ? '–' : temp(d.temp), s: `Warns at ${temp(settings.tempWarn)}`, cls: d.asleep ? '' : tempClass(d.temp) },
+    { k: 'Powered on', v: hours(d.powerOnHours), s: d.powerOnHours != null ? `${nf(d.powerOnHours)} hours` : '' },
+    d.kind === 'NVMe'
+      ? { k: 'Endurance used', v: d.nvme ? `${d.nvme.percentage_used}%` : '–', s: d.nvme ? `${d.nvme.available_spare}% spare left` : '', cls: d.nvme && d.nvme.percentage_used > 80 ? 'badv' : '' }
+      : { k: 'Bad sectors', v: d.realloc == null && d.pending == null ? '–' : nf(sectors), s: d.pending ? `${nf(d.pending)} pending` : sectors ? 'Reallocated' : 'None found', cls: sectors > 0 ? 'badv' : '' },
+  ];
+  const b = busy[d.id];
+  const power = d.kind === 'NVMe' ? ''
+    : b === 'sleep' ? `<button class="btn sm" disabled>${spinner}Spinning down…</button>`
+      : b === 'wake' ? `<button class="btn sm primary" disabled>${spinner}Waking up…</button>`
+        : d.asleep ? `<button class="btn sm primary" data-act="wake">${ICONS.power}Wake</button>`
+          : `<button class="btn sm" data-act="sleep" title="Park the heads and stop the platters">${ICONS.moon}Spin down</button>`;
+  const running = tests[d.id] && tests[d.id].running;
+  const tabs = [['overview', 'Overview'], ['smart', 'SMART', d.attrs.length ? `<em>${d.attrs.length}</em>` : ''], ['tests', 'Self-tests', running ? '<i class="tab-dot"></i>' : ''], ['speed', 'Speed']];
+  el.innerHTML = `<div class="dw-head">
+      <div class="dw-top"><div class="d-ico">${driveIcon(d)}</div>
+        <div class="c-title"><h3 title="${esc(d.model)}">${esc(d.model)}</h3><p>${[bytes(d.capacity), d.kind, d.formFactor, d.isUsb ? 'USB dock' : '', letters.map((l) => `${l}:`).join(' ')].filter(Boolean).map(esc).join(' · ')}${isMuted(d) ? ' · Alerts muted' : ''}</p></div>
+        <button class="icon-btn" data-act="close" title="Close (Esc)">${ICONS.close}</button></div>
+      <div class="dw-stats">${stats.map((s) => `<div><span>${s.k}</span><b class="${s.cls || ''}">${s.v}</b><em>${esc(s.s || '')}</em></div>`).join('')}</div>
+      <div class="dw-bar">
+        ${letters.map((l) => `<button class="btn sm" data-open="${l}" title="Open in File Explorer">${ICONS.folder}Open ${l}:</button>`).join('')}
+        ${power}
+        ${d.isUsb ? `<button class="btn sm" data-act="eject" title="Flush and remove it from Windows">${ICONS.eject}Eject</button>` : ''}
+        <span class="dw-sp"></span>
+        <div class="menu-wrap"><button class="icon-btn" data-act="more" aria-haspopup="menu" aria-expanded="${menuOpen}" title="More">${ICONS.more}</button>
+          <div class="menu${menuOpen ? ' on' : ''}" role="menu">
+            <button role="menuitem" data-act="csv">${ICONS.download}Export to CSV</button>
+            ${d.serial ? `<button role="menuitem" data-act="mute">${isMuted(d) ? `${ICONS.bell}Turn alerts back on` : `${ICONS.bellOff}Mute alerts for this drive`}</button>` : ''}
+          </div></div>
       </div>
-      <div class="tabs">${['overview', 'smart', 'tests', 'speed'].map((t) => `<button data-tab="${t}" class="${tab === t ? 'on' : ''}">${{ overview: 'Overview', smart: `SMART attributes${d.attrs.length ? ` (${d.attrs.length})` : ''}`, tests: 'Self-tests', speed: 'Speed' }[t]}</button>`).join('')}</div>
+      <div class="tabs" role="tablist">${tabs.map(([k, l, x]) => `<button role="tab" data-tab="${k}" class="${tab === k ? 'on' : ''}" aria-selected="${tab === k}">${l}${x || ''}</button>`).join('')}</div>
     </div>
     <div class="drawer-body${reset ? ' fade' : ''}">${{ overview: overviewTab, smart: smartTab, tests: testTab, speed: speedTab }[tab](d)}</div>`;
-  el.style.setProperty('--lvl', `var(--${d.asleep ? 'unknown' : d.health.level})`);
   $('.drawer-body', el).scrollTop = scroll;
 }
 
@@ -504,6 +547,8 @@ document.addEventListener('click', async (e) => {
   const t = e.target.closest('button, a[data-act], .card, [data-open]');
   if (t && t.tagName === 'A') e.preventDefault();
   if (!e.target.closest('#activity, #activityPop')) closeActivity();
+  if (menuOpen && !(t && t.dataset.act === 'more')) setMenu(false);
+  if (t && t.dataset.sec) return showSection(t.dataset.sec);
   if (t && t.id === 'activity') return $('#activityPop').classList.contains('on') ? closeActivity() : openActivity();
   if (t && t.dataset.goto) {
     closeActivity(); closeSettings();
@@ -529,6 +574,9 @@ document.addEventListener('click', async (e) => {
   const run = async (p, okMsg) => { t.disabled = true; try { const r = await p; if (r && r.ok === false) toast(r.message || 'Failed', true); else if (r && r.message) toast(r.message); else if (okMsg) toast(okMsg); return r; } catch (err) { toast(String(err.message || err), true); } finally { t.disabled = false; } };
   switch (act) {
     case 'close': return closeDrawer();
+    case 'more': return setMenu(!menuOpen);
+    case 'issue': return api.openUrl(`${REPO}/issues`);
+    case 'unmute': settings = await api.setSettings({ muted: (settings.muted || []).filter((x) => x !== t.dataset.serial) }); toast('Alerts are on for that drive'); return render();
     case 'settings-close': return closeSettings();
     case 'github': return api.openUrl(REPO);
     case 'profile': return api.openUrl(AUTHOR);
@@ -536,7 +584,6 @@ document.addEventListener('click', async (e) => {
     case 'update-later': updateLater = S.update && S.update.version; return renderBanner();
     case 'update-check': return run(api.checkUpdate());
     case 'update-install': return run(api.installUpdate());
-    case 'unmute-all': settings = await api.setSettings({ muted: [] }); toast('Alerts are on for every drive'); return render();
     case 'install': await api.installSmartctl(); return toast('Installer opened in a terminal window — press “Check again” when it finishes');
     case 'site': return api.openUrl('https://www.smartmontools.org/wiki/Download');
     case 'recheck': return run(api.recheck());
@@ -577,6 +624,11 @@ function openSettings() {
   $('#main').setAttribute('inert', ''); $('#btnSettings').classList.add('on');
   setTimeout(() => pg.focus({ preventScroll: true }), 50); // keyboard users land on the page, Tab reaches Back first
 }
+function showSection(name) {
+  document.querySelectorAll('.set-nav [data-sec]').forEach((b) => { const on = b.dataset.sec === name; b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+  document.querySelectorAll('.set-panel').forEach((p) => p.classList.toggle('on', p.dataset.panel === name));
+  $('#settingsPage').scrollTop = 0;
+}
 function closeSettings() {
   const pg = $('#settingsPage');
   if (!pg.classList.contains('on')) return;
@@ -587,7 +639,7 @@ function closeSettings() {
 }
 $('#btnSettings').addEventListener('click', () => (settingsOpen() ? closeSettings() : openSettings()));
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { if ($('#activityPop').classList.contains('on')) closeActivity(); else if ($('#drawer').classList.contains('on')) closeDrawer(); else closeSettings(); }
+  if (e.key === 'Escape') { if (menuOpen) setMenu(false); else if ($('#activityPop').classList.contains('on')) closeActivity(); else if ($('#drawer').classList.contains('on')) closeDrawer(); else closeSettings(); }
   if ((e.ctrlKey || e.metaKey) && e.key === ',') { e.preventDefault(); settingsOpen() ? closeSettings() : openSettings(); }
   if (e.key === 'F5') { e.preventDefault(); api.refresh(); }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') { e.preventDefault(); setDensity(settings.density === 'compact' ? 'comfortable' : 'compact'); }
@@ -632,9 +684,11 @@ function syncSettings() {
   $('#sTemp').min = settings.unit === 'F' ? 95 : 35; $('#sTemp').max = settings.unit === 'F' ? 158 : 70;
   $('#sTempUnit').textContent = `°${settings.unit}`;
   $('#sAuto').checked = settings.autoUpdate !== false;
-  const muted = (settings.muted || []).length;
-  $('#sMutedTxt').textContent = muted ? `${muted} drive${muted === 1 ? '' : 's'} won't send alerts` : 'None. Mute a drive from its details panel.';
-  $('#sUnmute').hidden = !muted;
+  const muted = settings.muted || [];
+  const mutedHtml = muted.length
+    ? muted.map((sn) => { const d = S.drives.find((x) => x.serial === sn); return `<div class="set-row"><div><b>${esc(d ? d.model : 'Drive not connected')}</b><span class="mono">${esc(sn)}</span></div><button class="btn sm" data-act="unmute" data-serial="${esc(sn)}">${ICONS.bell}Unmute</button></div>`; }).join('')
+    : `<div class="set-row"><div><b>No muted drives</b><span>Mute a drive from the ⋯ menu in its details panel.</span></div></div>`;
+  if ($('#sMutedList').dataset.html !== mutedHtml) { $('#sMutedList').dataset.html = mutedHtml; $('#sMutedList').innerHTML = mutedHtml; }
   $('#sNotify').checked = !!settings.notify;
   $('#sNoWake').checked = !!settings.noWake;
   $('#sTray').checked = !!settings.minimizeToTray;
@@ -646,7 +700,8 @@ function syncSettings() {
   const app = S.app || {}; const u = S.update || {};
   $('#sVer').textContent = `DockWatch ${app.version || ''}${app.portable ? ' (portable)' : ''}`;
   const yr = new Date().getFullYear();
-  $('#sCopy').textContent = `DockWatch ${app.version || ''} · © ${yr > SINCE ? `${SINCE}–${yr}` : SINCE} · free and open source (MIT) · icons by Lucide`;
+  $('#aboutVer').textContent = `Version ${app.version || ''}${app.portable ? ' (portable)' : ''} · © ${yr > SINCE ? `${SINCE}–${yr}` : SINCE}`;
+  $('#navUpdDot').hidden = u.status !== 'available';
   const btn = $('#sUpdBtn');
   const when = u.checked ? ` · checked ${ago(u.checked)}` : '';
   const txt = { checking: 'Checking GitHub…', current: `You're up to date${when}`, available: `Version ${u.version} is available`,

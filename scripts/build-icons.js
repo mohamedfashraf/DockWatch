@@ -38,6 +38,11 @@ const ICONS = {
   update: 'circle-arrow-down',
   power: 'power',
   check: 'circle-check',
+  more: 'ellipsis',
+  sliders: 'sliders-horizontal',
+  palette: 'palette',
+  bug: 'bug',
+  notes: 'file-text',
 };
 
 const dir = path.join(path.dirname(require.resolve('lucide-static/package.json')), 'icons');
