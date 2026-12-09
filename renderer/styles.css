@@ -1,20 +1,21 @@
-/* DockWatch — minimal monochrome. Dark = black, Light = white. Red is reserved for real danger. */
+/* DockWatch — minimal monochrome. Dark = soft graphite greys (easier on the eyes than pure black), Light = white.
+   Red is reserved for real danger. */
 :root {
-  --bg: #000;
-  --surface: #0a0a0a;
-  --surface-2: #121212;
-  --line: #1f1f1f;
-  --line-2: #2e2e2e;
-  --fg: #fafafa;
-  --fg-2: #a1a1a1;
-  --fg-3: #6b6b6b;
-  --invert-bg: #fafafa;
-  --invert-fg: #000;
+  --bg: #161616;
+  --surface: #1d1d1d;
+  --surface-2: #262626;
+  --line: #2b2b2b;
+  --line-2: #3a3a3a;
+  --fg: #f2f2f2;
+  --fg-2: #a6a6a6;
+  --fg-3: #777;
+  --invert-bg: #f2f2f2;
+  --invert-fg: #161616;
   --danger: #ff4d4f;
   --ok: #22c55e; /* only the live Monitoring dot */
-  --track: #1c1c1c;
-  --scrim: rgba(0, 0, 0, .6);
-  --shadow: 0 24px 60px -24px rgba(0, 0, 0, .9);
+  --track: #2b2b2b;
+  --scrim: rgba(0, 0, 0, .45);
+  --shadow: 0 24px 60px -24px rgba(0, 0, 0, .7);
   /* health levels: monochrome steps + red */
   --good: var(--fg);
   --warn: var(--fg-2);
@@ -25,6 +26,22 @@
   --font-d: "Inter", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
   --mono: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
   color-scheme: dark;
+}
+/* Black theme: the original pure-black dark palette (the window is forced to dark for it). */
+:root.black {
+  --bg: #000;
+  --surface: #0a0a0a;
+  --surface-2: #121212;
+  --line: #1f1f1f;
+  --line-2: #2e2e2e;
+  --fg: #fafafa;
+  --fg-2: #a1a1a1;
+  --fg-3: #6b6b6b;
+  --invert-bg: #fafafa;
+  --invert-fg: #000;
+  --track: #1c1c1c;
+  --scrim: rgba(0, 0, 0, .6);
+  --shadow: 0 24px 60px -24px rgba(0, 0, 0, .9);
 }
 @media (prefers-color-scheme: light) {
   :root {
@@ -529,3 +546,20 @@ body.compact .skel { height: 60px; }
 .n-head span { color: var(--fg-3); font-size: 11.5px; }
 .notes ul { margin: 8px 0 0; padding-left: 18px; color: var(--fg-2); font-size: 12.5px; line-height: 1.6; }
 .notes-more { margin-top: 10px; }
+
+/* ---------- best use, rename ---------- */
+.use { display: flex; align-items: center; gap: 8px; margin: -4px 0 16px; font-size: 12px; color: var(--fg-3); }
+.use .i, .use svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.use b { color: var(--fg); font-weight: 600; }
+.use-row { display: grid; grid-template-columns: 96px 1fr; gap: 14px; padding: 12px 0; font-size: 12.5px; }
+.use-row + .use-row, .use-row + .note-row { border-top: 1px solid var(--line); }
+.use-k { display: flex; align-items: center; gap: 8px; color: var(--fg-3); align-self: start; padding-top: 1px; }
+.use-k b { font-weight: 500; }
+.use-k svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.use-v b { display: block; font-weight: 600; }
+.use-v span { display: block; color: var(--fg-3); margin-top: 2px; line-height: 1.45; }
+.use-row.bad .use-v b { color: var(--danger); }
+.rename { width: 100%; font: 600 16px/1.3 var(--font-d); letter-spacing: -.01em; color: var(--fg); background: transparent; border: 0; border-bottom: 1px solid var(--fg-3);
+  padding: 0 0 2px; outline: none; }
+.rename::placeholder { color: var(--fg-3); font-weight: 500; }
+#btnUnplug { height: 32px; }

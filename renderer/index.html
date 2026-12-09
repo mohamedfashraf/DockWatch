@@ -35,6 +35,7 @@
         <p class="muted" id="scanInfo">Scanning…</p>
       </div>
       <div class="head-ctl">
+        <button class="btn sm" id="btnUnplug" data-act="unplug" hidden></button>
         <div class="seg icons" id="densitySeg" role="group" aria-label="Layout">
           <button data-density="comfortable" title="Cards" aria-label="Cards layout"><i data-i="cards"></i></button>
           <button data-density="compact" title="Compact (Ctrl+L)" aria-label="Compact layout"><i data-i="compact"></i></button>
@@ -90,8 +91,8 @@
         <div class="set-panel" data-panel="appearance">
           <h3>Appearance</h3><p class="set-lead">How DockWatch looks.</p>
           <div class="set-card">
-            <div class="set-row"><div><b>Theme</b><span>Auto follows Windows</span></div>
-              <div class="seg small" id="sTheme" role="group" aria-label="Theme"><button data-theme="system">Auto</button><button data-theme="dark">Black</button><button data-theme="light">White</button></div></div>
+            <div class="set-row"><div><b>Theme</b><span>Auto follows Windows. Dark is soft grey, Black is pure black.</span></div>
+              <div class="seg small" id="sTheme" role="group" aria-label="Theme"><button data-theme="system">Auto</button><button data-theme="dark">Dark</button><button data-theme="black">Black</button><button data-theme="light">Light</button></div></div>
             <div class="set-row"><div><b>Layout</b><span>Compact fits more drives (Ctrl+L)</span></div>
               <div class="seg small" id="sDensity" role="group" aria-label="Layout"><button data-density="comfortable">Cards</button><button data-density="compact">Compact</button></div></div>
             <div class="set-row"><div><b>Temperature unit</b><span>Used everywhere in the app</span></div>

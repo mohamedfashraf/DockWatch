@@ -52,9 +52,9 @@ Task 6 done after 1.1.0: Electron backend removed (with Mohamed's OK). Next: tho
 6. Done: Electron backend removed.
 
 ## Design rules (strict)
-- **Minimal monochrome**: black (dark theme) or white (light theme), with greys for hierarchy. No gradients, glows or brand colours.
+- **Minimal monochrome**: soft graphite grey (dark theme, owner found pure black too harsh) or white (light theme), with greys for hierarchy. No gradients, glows or brand colours.
 - **Red (`--danger`) only for real danger**: at-risk drive, failing attribute, bad sectors, hot (≥55 °C), full volume, abort. The one exception (owner's request): the live "Monitoring" pill dot is green (`--ok`). Nothing else gets colour.
-- Theme: Auto (follows Windows) / Black / White. All colours come from CSS variables in `renderer/styles.css`.
+- Theme: Auto (follows Windows) / Dark (graphite) / Black (pure black, `:root.black`) / Light. All colours come from CSS variables in `renderer/styles.css`.
 - Window opens at ~80% of the screen, capped at 1240×800 and centred, because the owner's laptop is 14". Layout must work down to 820×540.
 - Fonts: Inter, then Segoe UI Variable. Tabular numbers for figures. Lines are 1px `--line`, radius 14px.
 - Keep the UI framework-free and accessible (focus rings, `prefers-reduced-motion`).

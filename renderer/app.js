@@ -52,6 +52,9 @@ function ago(t) {
   if (s < 3600) return `${Math.floor(s / 60)} min ago`;
   return new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
+// The owner's name for a drive ("Media", "Games"), else its model.
+const nick = (d) => ((settings.names || {})[d.serial] || '').trim();
+const dname = (d) => nick(d) || d.model;
 const isMuted = (d) => !!d.serial && (settings.muted || []).includes(d.serial);
 const speedOf = (d) => (d.serial && S.bench && S.bench[d.serial]) || null;
 const mbps = (v) => (v == null ? '–' : `${Number(v).toLocaleString()} MB/s`);
@@ -124,7 +127,7 @@ function renderSummary() {
   const live = dock.filter((d) => !d.asleep);
   const temps = live.map((d) => d.temp).filter((t) => t != null);
   const hot = live.filter((d) => d.temp != null).reduce((m, d) => (!m || d.temp > m.temp ? d : m), null);
-  const who = (d) => [bayName(d), d.model].filter(Boolean).join(' · ');
+  const who = (d) => [bayName(d), dname(d)].filter(Boolean).join(' · ');
   const scored = live.filter((d) => d.health && d.health.score != null);
   const worst = scored.reduce((w, d) => (!w || d.health.score < w.health.score ? d : w), null);
   const totalCap = dock.reduce((a, d) => a + (d.capacity || 0), 0);
@@ -182,7 +185,7 @@ function card(d, i) {
   const enter = !seen.has(d.id);
   return `<article class="card ${lvl}${d.asleep ? ' asleep' : ''}${b ? ' busy' : ''}${enter ? ' enter' : ''}" data-id="${esc(d.id)}" style="animation-delay:${i * 60}ms" aria-busy="${!!b}">
     <div class="c-head"><div class="d-ico">${driveIcon(d)}</div>
-      <div class="c-title"><h3 title="${esc(d.model)}">${esc(d.model)}</h3><p>${bytes(d.capacity)} · ${esc(d.kind || '')}${d.rotation ? ` · ${d.rotation} rpm` : ''}${d.formFactor ? ` · ${esc(d.formFactor)}` : ''}</p></div>
+      <div class="c-title"><h3 title="${esc(dname(d))}">${esc(dname(d))}</h3><p>${nick(d) ? `${esc(d.model)} · ` : ''}${bytes(d.capacity)} · ${esc(d.kind || '')}${d.rotation ? ` · ${d.rotation} rpm` : ''}${d.formFactor ? ` · ${esc(d.formFactor)}` : ''}</p></div>
       <div class="tags">${tags}</div></div>
     <div class="c-body">${ring(d.asleep ? null : h.score)}
       <div class="kpis">
@@ -193,6 +196,7 @@ function card(d, i) {
       </div></div>
     ${d.volumes && d.volumes.length ? `<div class="vols">${volumesHtml(d)}</div>` : ''}
     ${speedOf(d) ? `<div class="speed">${ICONS.gauge}<span>Read <b>${mbps(speedOf(d).read)}</b></span><span>Write <b>${mbps(speedOf(d).write)}</b></span></div>` : ''}
+    ${!d.asleep && bestUse(d) ? `<div class="use">${ICONS.gamepad}<span>Best for <b>${esc(bestUse(d).short)}</b></span></div>` : ''}
     <div class="c-foot">${foot}${more}</div>
     ${b ? '<div class="c-busy"><i></i></div>' : ''}
   </article>`;
@@ -215,8 +219,8 @@ function row(d, i) {
   return `<article class="row card ${lvl}${d.asleep ? ' asleep' : ''}${b ? ' busy' : ''}${seen.has(d.id) ? '' : ' enter'}" aria-busy="${!!b}" data-id="${esc(d.id)}" tabindex="0" style="animation-delay:${i * 30}ms">
     <div class="r-score" title="Health score"><span class="dot"></span><b>${d.asleep || h.score == null ? '–' : h.score}</b></div>
     <div class="r-ico">${driveIcon(d)}</div>
-    <div class="r-name"><h3 title="${esc(d.model)}">${esc(d.model)}</h3>
-      <p>${bytes(d.capacity)} · ${esc(d.kind || '')}${d.isUsb ? ` · ${d.bay ? `Bay ${d.bay}` : 'USB'}` : (d.bus || d.protocol) && (d.bus || d.protocol) !== d.kind ? ` · ${esc(d.bus || d.protocol)}` : ''}${vols.length ? ` · ${vols.map((v) => `${esc(v.letter)}:`).join(' ')}` : ''}${speedOf(d) ? ` · R ${nf(speedOf(d).read)} / W ${nf(speedOf(d).write)} MB/s` : ''}${isMuted(d) ? ' · Alerts muted' : ''}</p></div>
+    <div class="r-name"><h3 title="${esc(dname(d))}">${esc(dname(d))}</h3>
+      <p>${nick(d) ? `${esc(d.model)} · ` : ''}${bytes(d.capacity)} · ${esc(d.kind || '')}${d.isUsb ? ` · ${d.bay ? `Bay ${d.bay}` : 'USB'}` : (d.bus || d.protocol) && (d.bus || d.protocol) !== d.kind ? ` · ${esc(d.bus || d.protocol)}` : ''}${vols.length ? ` · ${vols.map((v) => `${esc(v.letter)}:`).join(' ')}` : ''}${speedOf(d) ? ` · R ${nf(speedOf(d).read)} / W ${nf(speedOf(d).write)} MB/s` : ''}${!d.asleep && bestUse(d) ? ` · Best for ${esc(bestUse(d).short)}` : ''}${isMuted(d) ? ' · Alerts muted' : ''}</p></div>
     <div class="r-kpi"><span>Temp</span><b class="${tempClass(d.temp)}">${temp(d.temp)}</b></div>
     <div class="r-kpi"><span>${wear.k}</span><b class="${wear.cls}">${wear.v}</b></div>
     <div class="r-vol">${size ? `<div class="vb"><i class="${used > 0.9 ? 'full' : ''}" style="width:${Math.round(used * 100)}%"></i></div><span>${bytes(free)} free</span>` : '<span>No volume</span>'}</div>
@@ -238,6 +242,12 @@ function renderDrives() {
   const el = $('#drives');
   if (S.scanning && !S.drives.length && !S.error) { el.classList.remove('list'); el.innerHTML = '<div class="skel"></div><div class="skel"></div>'; return; }
   if (S.error === 'smartctl-missing') { el.innerHTML = `<div class="empty"><div class="e-ico">${ICONS.plug}</div><h3>Waiting for smartmontools</h3><p>Use the button above — it takes about a minute.</p></div>`; return; }
+  if (list.length) unplugged = false;
+  if (!list.length && unplugged) {
+    el.innerHTML = `<div class="empty"><div class="e-ico">${ICONS.check}</div><h3>Safe to unplug the dock</h3>
+      <p>The drives are flushed and ejected. You can switch the dock off or disconnect it. Plug drives back in at any time; DockWatch finds them within a few seconds.</p></div>`;
+    return;
+  }
   if (!list.length) {
     el.innerHTML = `<div class="empty"><div class="e-ico">${ICONS.drives}</div><h3>${S.drives.length ? 'No drives in the dock' : 'No drives found'}</h3>
       <p>Insert a drive into either bay, switch the dock to <b>PC</b> mode and power it on. DockWatch picks it up automatically within a few seconds.</p>
@@ -257,6 +267,96 @@ function renderDrives() {
     el.innerHTML = slots.join('');
   } else el.innerHTML = list.map(draw).join('');
   list.forEach((d) => seen.add(d.id));
+}
+
+// ---------------- best use ----------------
+// Games are re-downloadable, your files are not: a drive with a few bad sectors can still hold games,
+// but should not hold the only copy of anything. Speed decides how well games load.
+function bestUse(d) {
+  const h = d.health || {};
+  if (d.asleep || h.score == null) return null;
+  const bad = h.level === 'bad';
+  const tr = d.trend || {};
+  const worsening = !!(tr.realloc || tr.pending);
+  const flash = d.kind === 'SSD' || d.kind === 'NVMe';
+  const rpm = d.rotation || 0;
+  const sp = speedOf(d);
+  const measured = sp ? ` (measured ${nf(sp.read)} MB/s)` : '';
+  const free = (d.volumes || []).reduce((a, v) => a + (v.free || 0), 0);
+  let games; let files;
+  if (bad) games = { v: 'no', t: 'Not recommended', why: 'A failing drive can corrupt game files and cause crashes or long freezes.' };
+  else if (sp && sp.read < 45) games = { v: 'no', t: 'Too slow', why: `Reads are under 45 MB/s${measured}: the dock looks like it is on a USB 2 port. Use a USB 3 (blue) port.` };
+  else if (flash) games = { v: 'great', t: 'Great', why: `An SSD in the dock loads games quickly, close to an internal SATA SSD (USB 3 tops out near 400 MB/s)${measured}.` };
+  else if (rpm >= 7200) games = { v: 'ok', t: 'Good', why: `A 7200 rpm drive runs most games; loading is slower than an SSD${measured}.` };
+  else games = { v: 'slow', t: 'Older or smaller games', why: `A ${rpm ? `${rpm} rpm` : 'slow'} hard drive loads slowly${measured}. Big open-world games may stutter while streaming textures; older and smaller games are fine.` };
+  if (bad) files = { v: 'no', t: 'Copy your files off now', why: 'Do not keep anything here that you do not have somewhere else.' };
+  else if (worsening) files = { v: 'copies', t: 'Copies only', why: 'Bad sectors are still increasing. Keep only files you also have elsewhere, and plan a replacement.' };
+  else if (h.level === 'warn') files = { v: 'copies', t: 'Copies only', why: 'It has some bad sectors. Fine for backups and media you also keep elsewhere, not for the only copy.' };
+  else if ((d.powerOnHours || 0) > 35000) files = { v: 'copies', t: 'Backups', why: 'Healthy but has run for over four years. Good as a second copy; keep the original elsewhere.' };
+  else files = { v: 'good', t: 'Good', why: 'Healthy: good for files, photos, media and backups. Keep a second copy of anything important.' };
+  const g = games.v === 'great' || games.v === 'ok'; const f = files.v === 'good';
+  const short = bad ? 'nothing important' : g && f ? 'games and files' : g ? 'games (they can be re-downloaded)' : f ? 'files, media and backups' : games.v === 'slow' ? 'older games and backup copies' : 'backup copies';
+  const tips = [];
+  if (!bad && games.v !== 'no' && free && free < 100e9) tips.push(`Only ${bytes(free)} free: many new games need 100 GB or more.`);
+  if (!bad && games.v !== 'no' && !flash) tips.push('Playing from the dock: keep it connected and switched on, and keep the bay awake. A spun-down drive takes a few seconds to start, which shows up as a freeze.');
+  return { games, files, short, tips };
+}
+function bestUseSec(d) {
+  const u = bestUse(d);
+  if (!u) return '';
+  const row = (ico, k, x) => `<div class="use-row${x.v === 'no' ? ' bad' : ''}"><div class="use-k">${ico}<b>${k}</b></div><div class="use-v"><b>${esc(x.t)}</b><span>${esc(x.why)}</span></div></div>`;
+  return sec('Best use', row(ICONS.gamepad, 'Games', u.games) + row(ICONS.archive, 'Files', u.files)
+    + u.tips.map((t) => `<div class="note-row">${ICONS.info}<span>${esc(t)}</span></div>`).join(''),
+  `<span class="sec-meta">Best for ${esc(u.short)}</span>`);
+}
+
+// ---------------- rename ----------------
+async function saveName(d, value) {
+  renaming = false;
+  const names = { ...(settings.names || {}) };
+  const v = String(value || '').trim().slice(0, 32);
+  if (v && v !== d.model) names[d.serial] = v; else delete names[d.serial];
+  settings = await api.setSettings({ names });
+  render();
+}
+document.addEventListener('keydown', (e) => {
+  if (e.target.id !== 'renameIn') return;
+  const d = S.drives.find((x) => x.id === openId);
+  if (e.key === 'Enter') { e.preventDefault(); if (d) saveName(d, e.target.value); }
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); renaming = false; renderDrawer(false, true); }
+}, true);
+document.addEventListener('focusout', (e) => {
+  if (e.target.id !== 'renameIn' || !renaming) return;
+  const d = S.drives.find((x) => x.id === openId);
+  if (d) saveName(d, e.target.value);
+});
+
+// ---------------- safe to unplug ----------------
+let unplugArm = 0; let unplugBusy = false; let unplugged = false;
+function renderUnplug() {
+  const b = $('#btnUnplug');
+  const n = visibleDrives().length;
+  b.hidden = !n && !unplugBusy;
+  const armed = Date.now() - unplugArm < 4000;
+  const html = unplugBusy ? `${spinner}Ejecting…` : armed ? `${ICONS.eject}Eject ${n === 1 ? 'the drive' : `all ${n} drives`}?` : `${ICONS.unplug}Safe to unplug`;
+  if (b.dataset.html !== html) { b.dataset.html = html; b.innerHTML = html; }
+  b.className = `btn sm${armed && !unplugBusy ? ' primary' : ''}`;
+  b.disabled = unplugBusy;
+  b.dataset.tip = 'Flush and eject every drive in the dock so you can switch it off or unplug it';
+}
+async function unplugDock() {
+  if (unplugBusy) return;
+  // Ejecting is easy to undo (replug) but interrupts copies: ask with a second click, no dialog.
+  if (Date.now() - unplugArm > 4000) { unplugArm = Date.now(); renderUnplug(); setTimeout(renderUnplug, 4100); return; }
+  unplugArm = 0; unplugBusy = true; closeDrawer(); renderUnplug();
+  try {
+    const r = await api.ejectDock();
+    if (r && r.ok) unplugged = true;
+    if (!(r && r.ok)) toast(r && r.message ? r.message : 'Could not eject the dock', true); // success shows on the page itself
+  } catch (err) { toast(String(err.message || err), true); } finally {
+    unplugBusy = false;
+    S = await api.getState(); render();
+  }
 }
 
 // ---------------- drawer ----------------
@@ -326,7 +426,7 @@ function overviewTab(d) {
   const h = d.health;
   const bad = h.level === 'bad';
   const issues = h.issues.length
-    ? h.issues.map((m) => `<div class="note-row${bad ? ' bad' : ''}">${bad ? ICONS.alert : ICONS.info}<span>${esc(m)}</span></div>`).join('')
+    ? h.issues.map((m) => `<div class="note-row${bad ? ' bad' : ''}">${bad || / rose from /.test(m) ? ICONS.alert : ICONS.info}<span>${esc(m)}</span></div>`).join('')
     : `<div class="note-row">${ICONS.check}<span>No problems found. Keep a backup anyway: drives can fail without warning.</span></div>`;
   const nv = d.nvme ? sec('NVMe health', `<div class="mini-grid">
       <div><span>Spare</span><b>${d.nvme.available_spare}%</b></div>
@@ -347,7 +447,16 @@ function overviewTab(d) {
     ['Power cycles', d.powerCycles != null ? nf(d.powerCycles) : ''],
     ...(written && d.kind === 'SSD' ? [['Total written', bytes(written.raw * 512)]] : []),
   ]);
-  return sec('Health', issues)
+  const tr = d.trend || {};
+  const days = tr.since ? Math.floor((Date.now() - tr.since) / 86400000) : 0;
+  const extra = [
+    tr.crc ? `<div class="note-row">${ICONS.plug}<span>CRC errors rose from ${nf(tr.crc[0])} to ${nf(tr.crc[1])} this week. That is almost always the USB cable or the dock, not the disk: reseat the drive or try another cable.</span></div>` : '',
+    tr.score ? `<div class="note-row${bad ? ' bad' : ''}">${ICONS.alert}<span>Health score fell from ${tr.score[0]} to ${tr.score[1]} this week.</span></div>` : '',
+  ].join('');
+  const changed = tr.realloc || tr.pending || tr.crc || tr.score;
+  const meta = changed ? '<span class="sec-meta">Changed this week</span>' : days >= 1 ? `<span class="sec-meta">No change in ${Math.min(days, 7)} day${days === 1 ? '' : 's'}</span>` : '';
+  return sec('Health', issues + extra, meta)
+    + bestUseSec(d)
     + sec('Temperature', tempChart(histCache[d.serial]), rangeSeg(), 'pad')
     + nv
     + (d.volumes && d.volumes.length ? sec('Volumes', `<div class="vols">${volumesHtml(d)}</div>`, '', 'pad') : '')
@@ -449,8 +558,11 @@ async function exportCsv(d) {
 }
 
 let menuOpen = false;
-function renderDrawer(reset = false) {
+let renaming = false;
+function renderDrawer(reset = false, force = false) {
   if (!openId) return;
+  if (renaming && !reset && !force) return; // keep what is being typed; state updates redraw after
+  if (reset) renaming = false;
   const d = S.drives.find((x) => x.id === openId);
   const el = $('#drawer');
   if (!d) { el.innerHTML = `<div class="dw-head"><div class="dw-top"><div class="c-title"><h3>Drive disconnected</h3><p>It was unplugged or the dock was turned off.</p></div><button class="icon-btn" data-act="close" title="Close (Esc)">${ICONS.close}</button></div></div>`; return; }
@@ -477,7 +589,8 @@ function renderDrawer(reset = false) {
   const tabs = [['overview', 'Overview'], ['smart', 'SMART', d.attrs.length ? `<em>${d.attrs.length}</em>` : ''], ['tests', 'Self-tests', running ? '<i class="tab-dot"></i>' : ''], ['speed', 'Speed']];
   el.innerHTML = `<div class="dw-head">
       <div class="dw-top"><div class="d-ico">${driveIcon(d)}</div>
-        <div class="c-title"><h3 title="${esc(d.model)}">${esc(d.model)}</h3><p>${[bytes(d.capacity), d.kind, d.formFactor, d.isUsb ? [dockName() ? `${dockName()} dock` : 'USB dock', bayName(d)].filter(Boolean).join(' ') : '', letters.map((l) => `${l}:`).join(' ')].filter(Boolean).map(esc).join(' · ')}${isMuted(d) ? ' · Alerts muted' : ''}</p></div>
+        <div class="c-title">${renaming ? `<input class="rename" id="renameIn" maxlength="32" value="${esc(nick(d))}" placeholder="${esc(d.model)}" aria-label="Drive name" spellcheck="false" />`
+          : `<h3 title="${esc(dname(d))}">${esc(dname(d))}</h3>`}<p>${[nick(d) ? d.model : '', bytes(d.capacity), d.kind, d.formFactor, d.isUsb ? [dockName() ? `${dockName()} dock` : 'USB dock', bayName(d)].filter(Boolean).join(', ') : '', letters.map((l) => `${l}:`).join(' ')].filter(Boolean).map(esc).join(' · ')}${isMuted(d) ? ' · Alerts muted' : ''}</p></div>
         <button class="icon-btn" data-act="close" title="Close (Esc)">${ICONS.close}</button></div>
       <div class="dw-stats">${stats.map((s) => `<div><span>${s.k}</span><b class="${s.cls || ''}">${s.v}</b><em>${esc(s.s || '')}</em></div>`).join('')}</div>
       <div class="dw-bar">
@@ -487,6 +600,7 @@ function renderDrawer(reset = false) {
         <span class="dw-sp"></span>
         <div class="menu-wrap"><button class="icon-btn" data-act="more" aria-haspopup="menu" aria-expanded="${menuOpen}" title="More">${ICONS.more}</button>
           <div class="menu${menuOpen ? ' on' : ''}" role="menu">
+            ${d.serial ? `<button role="menuitem" data-act="rename">${ICONS.pencil}Rename drive</button>` : ''}
             <button role="menuitem" data-act="csv">${ICONS.download}Export to CSV</button>
             ${d.serial ? `<button role="menuitem" data-act="mute">${isMuted(d) ? `${ICONS.bell}Turn alerts back on` : `${ICONS.bellOff}Mute alerts for this drive`}</button>` : ''}
           </div></div>
@@ -505,7 +619,7 @@ async function pollTest(id, once = false) {
     const st = await api.testStatus(id);
     const was = tests[id] && tests[id].running;
     tests[id] = { ...st, kind: (tests[id] && tests[id].kind) || st.kind, doneAt: st.running ? 0 : Date.now() };
-    if (was && !st.running) { toast(`Self-test finished on ${d.model}: ${st.text || 'done'}`); api.refresh(); }
+    if (was && !st.running) { toast(`Self-test finished on ${dname(d)}: ${st.text || 'done'}`); api.refresh(); }
     if (openId === id && tab === 'tests') renderDrawer();
     renderActivity();
     if (st.running) { renderDrives(); testTimers[id] = setTimeout(() => pollTest(id), 10000); }
@@ -537,7 +651,7 @@ function renderActivity() {
   if (btn.dataset.html !== html) { btn.dataset.html = html; btn.innerHTML = html; btn.title = 'Show running tasks'; }
   const items = list.map((a) => `<button class="act-item" role="menuitem" ${a.id ? `data-goto="${esc(a.id)}" data-gotab="${a.tab}"` : ''}>
       <div class="ai-top"><b>${esc(a.label)}</b><span>${a.pct != null ? `${a.pct}%` : ''}</span></div>
-      <p>${a.d ? esc(a.d.model) : 'DockWatch restarts by itself when done'}</p>
+      <p>${a.d ? esc(dname(a.d)) : 'DockWatch restarts by itself when done'}</p>
       <div class="progress${a.pct == null ? ' indet' : ''}"><i style="width:${a.pct ?? 30}%"></i></div></button>`).join('');
   if (pop.dataset.html !== items) { pop.dataset.html = items; pop.innerHTML = items; }
 }
@@ -569,11 +683,12 @@ function render() {
     if (adopt || !testTimers[id]) pollTest(id);
   }
   applyDensity();
+  document.documentElement.classList.toggle('black', settings.theme === 'black'); // pure-black variant of Dark
   const ver = S.app && S.app.version ? `v${S.app.version}` : '';
   const vb = $('#verBtn'); const upd = !!(S.update && S.update.status === 'available');
   if (vb.textContent !== ver) vb.textContent = ver;
   vb.classList.toggle('upd', upd); vb.dataset.tip = upd ? `Version ${S.update.version} is available` : "What's new";
-  renderBanner(); renderSummary(); renderDrives(); renderActivity();
+  renderBanner(); renderSummary(); renderDrives(); renderActivity(); renderUnplug();
   if (openId) renderDrawer();
   if (settingsOpen()) syncSettings();
 }
@@ -599,7 +714,7 @@ document.addEventListener('click', async (e) => {
   if (t.dataset.tab) { tab = t.dataset.tab; renderDrawer(true); if (tab === 'tests' && d) pollTest(d.id, true); return; }
   if (t.dataset.open) { const r = await api.openVolume(t.dataset.open); if (!r.ok) toast(r.message || 'Could not open drive', true); return; }
   if (t.dataset.poll) { settings = await api.setSettings({ pollMinutes: Number(t.dataset.poll) }); return render(); }
-  if (t.dataset.theme) { settings = await api.setSettings({ theme: t.dataset.theme }); return syncSettings(); }
+  if (t.dataset.theme) { settings = await api.setSettings({ theme: t.dataset.theme }); return render(); }
   if (t.dataset.density) return setDensity(t.dataset.density);
   if (t.dataset.range) { settings = await api.setSettings({ historyDays: Number(t.dataset.range) }); return renderDrawer(); }
   if (t.dataset.unit) { settings = await api.setSettings({ unit: t.dataset.unit }); return render(); }
@@ -609,6 +724,8 @@ document.addEventListener('click', async (e) => {
   switch (act) {
     case 'close': return closeDrawer();
     case 'more': return setMenu(!menuOpen);
+    case 'rename': renaming = true; renderDrawer(false, true); { const i = $('#renameIn'); i.focus(); i.select(); } return;
+    case 'unplug': return unplugDock(t);
     case 'issue': return api.openUrl(`${REPO}/issues`);
     case 'unmute': settings = await api.setSettings({ muted: (settings.muted || []).filter((x) => x !== t.dataset.serial) }); toast('Alerts are on for that drive'); return render();
     case 'settings-close': return closeSettings();
@@ -636,7 +753,7 @@ document.addEventListener('click', async (e) => {
       const set = new Set(settings.muted || []);
       if (set.has(d.serial)) set.delete(d.serial); else set.add(d.serial);
       settings = await api.setSettings({ muted: [...set] });
-      toast(set.has(d.serial) ? `Alerts muted for ${d.model}` : `Alerts on for ${d.model}`);
+      toast(set.has(d.serial) ? `Alerts muted for ${dname(d)}` : `Alerts on for ${dname(d)}`);
       return render();
     }
     case 'bench': {
@@ -694,7 +811,7 @@ async function powerAction(d, act, run) {
       // A scan that was already running returns early: wait for it so the card shows real data.
       for (let i = 0; i < 120; i++) { S = await api.getState(); if (!S.scanning) break; await new Promise((ok) => setTimeout(ok, 500)); }
       const now = S.drives.find((x) => x.id === d.id);
-      if (now && !now.asleep) toast(`${d.model} is awake`); else toast('The drive did not wake up. Try again.', true);
+      if (now && !now.asleep) toast(`${dname(d)} is awake`); else toast('The drive did not wake up. Try again.', true);
     }
   } finally {
     await new Promise((ok) => setTimeout(ok, Math.max(0, 700 - (Date.now() - t0)))); // never just flicker
@@ -742,7 +859,7 @@ function syncSettings() {
   $('#sAuto').checked = settings.autoUpdate !== false;
   const muted = settings.muted || [];
   const mutedHtml = muted.length
-    ? muted.map((sn) => { const d = S.drives.find((x) => x.serial === sn); return `<div class="set-row"><div><b>${esc(d ? d.model : 'Drive not connected')}</b><span class="mono">${esc(sn)}</span></div><button class="btn sm" data-act="unmute" data-serial="${esc(sn)}">${ICONS.bell}Unmute</button></div>`; }).join('')
+    ? muted.map((sn) => { const d = S.drives.find((x) => x.serial === sn); return `<div class="set-row"><div><b>${esc(d ? dname(d) : 'Drive not connected')}</b><span class="mono">${esc(sn)}</span></div><button class="btn sm" data-act="unmute" data-serial="${esc(sn)}">${ICONS.bell}Unmute</button></div>`; }).join('')
     : `<div class="set-row"><div><b>No muted drives</b><span>Mute a drive from the ⋯ menu in its details panel.</span></div></div>`;
   if ($('#sMutedList').dataset.html !== mutedHtml) { $('#sMutedList').dataset.html = mutedHtml; $('#sMutedList').innerHTML = mutedHtml; }
   $('#sNotify').checked = !!settings.notify;

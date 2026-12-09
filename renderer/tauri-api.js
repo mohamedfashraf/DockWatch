@@ -13,6 +13,7 @@
     abortTest: (id) => invoke('drive_aborttest', { id }),
     standby: (id) => invoke('drive_standby', { id }),
     eject: (id) => invoke('drive_eject', { id }),
+    ejectDock: () => invoke('dock_eject'),
     openVolume: (letter) => invoke('drive_open', { letter }),
     benchmark: (id) => invoke('drive_bench', { id }),
     saveFile: (name, content) => invoke('app_save_file', { name, content }),

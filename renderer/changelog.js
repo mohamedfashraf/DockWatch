@@ -2,6 +2,13 @@
 // copies the entry for the tagged version into latest.json and the GitHub release.
 // Add an entry here before tagging a release.
 const CHANGELOG = [
+  { v: '1.5.0', date: '2026-12-09', items: [
+    'Health trends: DockWatch tells you when bad sectors, pending sectors or connection errors grow, even if it happened while the app was closed',
+    'Safe to unplug: one button flushes and ejects every drive in the dock so you can switch it off',
+    'Name your drives (⋯ > Rename drive); the names show everywhere, including the tray and notifications',
+    'Best use: each drive says whether it suits games, files and backups, or only backup copies, and why',
+    'Dark theme is now a soft grey that is easier on the eyes; pure black is still there as the Black theme',
+  ] },
   { v: '1.4.0', date: '2026-12-09', items: [
     'Cards show which bay of the SSK dock each drive is in, and an empty bay shows as empty',
     'Only the drives in the dock are shown; the laptop\'s own drives are left out',

@@ -42,6 +42,10 @@ const ICONS = {
   sliders: 'sliders-horizontal',
   palette: 'palette',
   bug: 'bug',
+  pencil: 'pencil',
+  gamepad: 'gamepad-2',
+  archive: 'archive',
+  unplug: 'unplug',
   notes: 'file-text',
 };
 

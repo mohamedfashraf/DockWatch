@@ -24,6 +24,7 @@ struct Memo {
     level: String,
     realloc: f64,
     pending: f64,
+    crc: f64,
     temp_at: u64,
     model: String,
 }
@@ -57,7 +58,7 @@ fn now_ms() -> u64 {
 fn defaults() -> Value {
     json!({ "pollMinutes": 5, "tempWarn": 50, "notify": true, "noWake": true, "minimizeToTray": true,
             "launchAtLogin": false, "unit": "C", "view": "auto", "theme": "system", "density": "comfortable",
-            "muted": [], "historyDays": 1, "autoUpdate": true })
+            "muted": [], "names": {}, "historyDays": 1, "autoUpdate": true })
 }
 
 fn load_json(path: &PathBuf, def: Value) -> Value {
@@ -176,7 +177,7 @@ fn refresh(app: &AppHandle, manual: bool) -> Value {
         let no_wake = c.flag("noWake") && !manual;
         let fresh = smart::collect(&env, no_wake);
         let prev: Vec<Value> = c.state.lock().unwrap()["drives"].as_array().cloned().unwrap_or_default();
-        let drives: Vec<Value> = fresh
+        let mut drives: Vec<Value> = fresh
             .into_iter()
             .map(|d| {
                 if d["asleep"] != json!(true) {
@@ -200,8 +201,9 @@ fn refresh(app: &AppHandle, manual: bool) -> Value {
                 }
             })
             .collect();
+        let lasts = annotate_trends(&c, &mut drives);
         record_history(&c, &drives);
-        check_alerts(app, &c, &drives);
+        check_alerts(app, &c, &drives, &lasts);
         c.state.lock().unwrap()["drives"] = json!(drives);
     }
     {
@@ -216,6 +218,65 @@ fn refresh(app: &AppHandle, manual: bool) -> Value {
     update_tray(app);
     let st = c.state.lock().unwrap().clone();
     st
+}
+
+/// The name the owner gave a drive (Settings "names", by serial), else its model.
+fn display_name(c: &Core, d: &Value) -> String {
+    let serial = s(&d["serial"]);
+    match c.setting("names")[&serial].as_str().map(str::trim) {
+        Some(n) if !n.is_empty() && !serial.is_empty() => n.to_string(),
+        _ => d["model"].as_str().unwrap_or("Drive").to_string(),
+    }
+}
+
+/// Adds `trend` (what got worse over the last 7 days) to each dock drive and returns each drive's previous
+/// history sample, so alerts also catch changes that happened while DockWatch was closed or the drive was out.
+fn annotate_trends(c: &Core, drives: &mut [Value]) -> HashMap<String, Value> {
+    let h = c.history.lock().unwrap();
+    let week = now_ms().saturating_sub(7 * 86_400_000);
+    let mut lasts = HashMap::new();
+    for d in drives.iter_mut() {
+        let serial = s(&d["serial"]);
+        if serial.is_empty() || d["isUsb"] != json!(true) || d["asleep"] == json!(true) {
+            continue;
+        }
+        let Some(arr) = h[&serial].as_array() else { continue };
+        if let Some(last) = arr.last() {
+            lasts.insert(serial.clone(), last.clone());
+        }
+        let Some(base) = arr.iter().find(|p| p["t"].as_u64().is_some_and(|t| t >= week)) else { continue };
+        let mut t = json!({ "since": base["t"] });
+        let mut worse = vec![];
+        for (k, label) in [("realloc", "Reallocated sectors"), ("pending", "Pending sectors"), ("crc", "CRC errors")] {
+            if let (Some(a), Some(b)) = (base[k].as_f64(), d[k].as_f64()) {
+                if b > a {
+                    t[k] = json!([a, b]);
+                    if k != "crc" {
+                        worse.push(format!("{label} rose from {a} to {b} this week"));
+                    }
+                }
+            }
+        }
+        if let (Some(a), Some(b)) = (base["score"].as_f64(), d["health"]["score"].as_f64()) {
+            if b <= a - 3.0 {
+                t["score"] = json!([a, b]);
+            }
+        }
+        // A count that keeps growing matters more than a stable one: never call such a drive healthy.
+        if !worse.is_empty() {
+            if let Some(issues) = d["health"]["issues"].as_array_mut() {
+                for w in worse.iter().rev() {
+                    issues.insert(0, json!(w));
+                }
+            }
+            if d["health"]["level"] == "good" {
+                d["health"]["level"] = json!("warn");
+                d["health"]["label"] = json!("Needs attention");
+            }
+        }
+        d["trend"] = t;
+    }
+    lasts
 }
 
 fn record_history(c: &Core, drives: &[Value]) {
@@ -233,7 +294,7 @@ fn record_history(c: &Core, drives: &[Value]) {
         if arr.last().and_then(|l| l["t"].as_u64()).is_some_and(|t| now - t < 60_000) {
             continue;
         }
-        arr.push(json!({ "t": now, "temp": d["temp"], "score": d["health"]["score"], "realloc": d["realloc"], "pending": d["pending"] }));
+        arr.push(json!({ "t": now, "temp": d["temp"], "score": d["health"]["score"], "realloc": d["realloc"], "pending": d["pending"], "crc": d["crc"] }));
         // Keep 30 days (the longest chart range), capped so the file stays small.
         let keep_from = now.saturating_sub(30 * 86_400_000);
         arr.retain(|p| p["t"].as_u64().is_some_and(|t| t >= keep_from));
@@ -245,7 +306,7 @@ fn record_history(c: &Core, drives: &[Value]) {
     save_json(c.history_file.clone(), &h);
 }
 
-fn check_alerts(app: &AppHandle, c: &Core, drives: &[Value]) {
+fn check_alerts(app: &AppHandle, c: &Core, drives: &[Value], lasts: &HashMap<String, Value>) {
     // Only the dock's drives: the laptop's own disks are not what DockWatch watches.
     let live: Vec<&Value> = drives.iter().filter(|d| d["isUsb"] == json!(true) && d["serial"].as_str().is_some_and(|s| !s.is_empty())).collect();
     let serials: HashSet<String> = live.iter().map(|d| d["serial"].as_str().unwrap().to_string()).collect();
@@ -264,7 +325,8 @@ fn check_alerts(app: &AppHandle, c: &Core, drives: &[Value]) {
                 if !p.contains(s) {
                     let cap = d["capacity"].as_f64().unwrap_or(0.0);
                     let cap = if cap >= 1e12 { format!("{:.1} TB", cap / 1e12) } else { format!("{} GB", (cap / 1e9).round()) };
-                    say(s, "Drive connected", &format!("{} ({cap}) — health {}%", d["model"].as_str().unwrap_or("Drive"), d["health"]["score"]));
+                    let bay = d["bay"].as_i64().map(|b| format!(" in bay {b}")).unwrap_or_default();
+                    say(s, "Drive connected", &format!("{}{bay} ({cap}) · health {}%", display_name(c, d), d["health"]["score"]));
                 }
             }
             for s in p.difference(&serials) {
@@ -280,12 +342,23 @@ fn check_alerts(app: &AppHandle, c: &Core, drives: &[Value]) {
         if d["asleep"] == json!(true) {
             continue;
         }
-        let model = d["model"].as_str().unwrap_or("Drive").to_string();
+        let model = display_name(c, d);
         let serial = d["serial"].as_str().unwrap();
         let m = memo.entry(serial.to_string()).or_insert_with(|| Memo { first: true, ..Default::default() });
         let level = d["health"]["level"].as_str().unwrap_or("").to_string();
         let realloc = d["realloc"].as_f64().unwrap_or(0.0);
         let pending = d["pending"].as_f64().unwrap_or(0.0);
+        let crc = d["crc"].as_f64().unwrap_or(0.0);
+        // First reading since launch (or since the drive came back): compare with the last stored sample.
+        if m.first {
+            if let Some(last) = lasts.get(serial) {
+                m.first = false;
+                m.level.clone_from(&level);
+                m.realloc = last["realloc"].as_f64().unwrap_or(realloc);
+                m.pending = last["pending"].as_f64().unwrap_or(pending);
+                m.crc = last["crc"].as_f64().unwrap_or(crc);
+            }
+        }
         if !m.first {
             if level == "bad" && m.level != "bad" {
                 let why = d["health"]["issues"][0].as_str().unwrap_or("health dropped");
@@ -296,6 +369,9 @@ fn check_alerts(app: &AppHandle, c: &Core, drives: &[Value]) {
             }
             if pending > m.pending {
                 say(serial, "Pending sectors detected", &format!("{model}: {pending} unstable sectors"));
+            }
+            if crc > m.crc {
+                say(serial, "Connection errors", &format!("{model}: CRC errors rose from {} to {crc}. Usually the USB cable or the dock, not the disk: reseat the drive or try another cable.", m.crc));
             }
         }
         if let Some(t) = d["temp"].as_f64() {
@@ -308,6 +384,7 @@ fn check_alerts(app: &AppHandle, c: &Core, drives: &[Value]) {
         m.level = level;
         m.realloc = realloc;
         m.pending = pending;
+        m.crc = crc;
         m.model = model;
     }
 }
@@ -319,7 +396,8 @@ fn find_drive(c: &Core, id: &str) -> Option<Value> {
 // ---------------- tray ----------------
 
 /// "D: Media HDD" from the first volume, else a short model name ("ST1000LM024", "WD10SPZX-60Z10T0").
-fn tray_name(d: &Value) -> String {
+fn tray_name(d: &Value, names: &Value) -> String {
+    let nick = names[s(&d["serial"])].as_str().map(str::trim).filter(|n| !n.is_empty());
     let model = d["model"].as_str().unwrap_or("Drive");
     let model = model.strip_prefix("WDC ").unwrap_or(model);
     let short = match model.split(' ').next() {
@@ -329,10 +407,10 @@ fn tray_name(d: &Value) -> String {
     match d["volumes"].as_array().and_then(|v| v.first()) {
         Some(v) => {
             let letter = v["letter"].as_str().unwrap_or("?");
-            let label = v["label"].as_str().filter(|l| !l.trim().is_empty()).unwrap_or(&short);
+            let label = nick.or(v["label"].as_str().filter(|l| !l.trim().is_empty())).unwrap_or(&short);
             format!("{letter}: {label}")
         }
-        None => short,
+        None => nick.map(String::from).unwrap_or(short),
     }
 }
 
@@ -340,6 +418,7 @@ fn tray_name(d: &Value) -> String {
 fn update_tray(app: &AppHandle) {
     let Some(tray) = app.tray_by_id("main") else { return };
     let c = core(app);
+    let names = c.setting("names");
     let st = c.state.lock().unwrap();
     let all: Vec<&Value> = st["drives"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
     let usb: Vec<&Value> = all.iter().copied().filter(|d| d["isUsb"] == json!(true)).collect();
@@ -366,7 +445,7 @@ fn update_tray(app: &AppHandle) {
         } else {
             d["temp"].as_i64().map(|t| format!("{t}°C")).unwrap_or_else(|| "no data".into())
         };
-        let line = format!("\n{} · {detail}", tray_name(d));
+        let line = format!("\n{} · {detail}", tray_name(d, &names));
         if tip.chars().count() + line.chars().count() > 127 {
             break;
         }
@@ -426,7 +505,7 @@ fn apply_theme(app: &AppHandle) {
     let theme = core(app).setting("theme");
     if let Some(w) = main_window(app) {
         let t = match theme.as_str() {
-            Some("dark") => Some(tauri::Theme::Dark),
+            Some("dark" | "black") => Some(tauri::Theme::Dark),
             Some("light") => Some(tauri::Theme::Light),
             _ => None,
         };
@@ -527,6 +606,57 @@ async fn drive_eject(app: AppHandle, id: String) -> Value {
         refresh(&a, false);
     });
     r
+}
+
+/// "Safe to unplug": flush and eject every dock volume (Windows parks the heads), and spin down drives
+/// that have no volume. Succeeds once no dock drive has a mounted volume any more.
+#[tauri::command]
+async fn dock_eject(app: AppHandle) -> Value {
+    let c = core(&app);
+    let dock: Vec<Value> = c.state.lock().unwrap()["drives"].as_array().map(|a| a.iter().filter(|d| d["isUsb"] == json!(true)).cloned().collect()).unwrap_or_default();
+    if dock.is_empty() {
+        return json!({ "ok": false, "message": "There are no drives in the dock" });
+    }
+    if c.demo {
+        std::thread::sleep(Duration::from_millis(1200));
+        if let Some(a) = c.state.lock().unwrap()["drives"].as_array_mut() {
+            a.retain(|d| d["isUsb"] != json!(true));
+        }
+        push(&app);
+        update_tray(&app);
+        return json!({ "ok": true, "message": "Safe to unplug the dock (demo)" });
+    }
+    let env = c.env(false);
+    let a = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let has_vol = |d: &Value| d["volumes"].as_array().is_some_and(|v| !v.is_empty());
+        for d in dock.iter().filter(|d| !has_vol(d) && d["asleep"] != json!(true)) {
+            smart::standby(&env, &s(&d["id"]));
+        }
+        let letters: Vec<String> = dock.iter().flat_map(|d| d["volumes"].as_array().cloned().unwrap_or_default()).filter_map(|v| v["letter"].as_str().map(String::from)).collect();
+        if !letters.is_empty() {
+            smart::eject(&env, &letters);
+        }
+        std::thread::sleep(Duration::from_millis(3000));
+        // A scan already in progress would return old data: let it finish first.
+        for _ in 0..60 {
+            if !core(&a).scanning.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let st = refresh(&a, false);
+        let busy: Vec<String> = st["drives"].as_array().map(|v| {
+            v.iter().filter(|d| d["isUsb"] == json!(true) && has_vol(d)).map(|d| display_name(&core(&a), d)).collect()
+        }).unwrap_or_default();
+        if busy.is_empty() {
+            json!({ "ok": true, "message": "Safe to unplug the dock" })
+        } else {
+            json!({ "ok": false, "message": format!("Windows is still using {}. Close programs and windows using it, then try again.", busy.join(" and ")) })
+        }
+    })
+    .await
+    .unwrap_or(Value::Null)
 }
 
 #[tauri::command]
@@ -814,7 +944,7 @@ fn start_test_watch(app: AppHandle) {
         let found: Vec<(String, String)> = c.state.lock().unwrap()["drives"].as_array().map(|a| {
             a.iter()
                 .filter(|d| d["selfTest"]["status"]["value"].as_i64().is_some_and(|v| v >> 4 == 15))
-                .map(|d| (s(&d["id"]), s(&d["model"])))
+                .map(|d| (s(&d["id"]), display_name(&c, d)))
                 .collect()
         }).unwrap_or_default();
         {
@@ -953,7 +1083,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            state_get, scan_now, drive_selftest, drive_teststatus, drive_aborttest, drive_standby, drive_eject, drive_open,
+            state_get, scan_now, drive_selftest, drive_teststatus, drive_aborttest, drive_standby, drive_eject, dock_eject, drive_open,
             drive_bench, app_save_file, history_get, settings_get, settings_set, app_recheck, app_open_url, app_install_smartctl, app_relaunch_admin,
             update_check, update_install,
             win_minimize, win_toggle_max, win_drag, win_close
