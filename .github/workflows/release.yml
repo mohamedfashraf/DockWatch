@@ -43,8 +43,13 @@ jobs:
           grep -q "\"version\": \"$v\"" src-tauri/tauri.conf.json || { echo "tauri.conf.json version is not $v"; exit 1; }
           grep -q "^version = \"$v\"" src-tauri/Cargo.toml || { echo "Cargo.toml version is not $v"; exit 1; }
 
-      - name: Build installer
-        run: npm run tauri:build
+      # Signs the installer for the in-app updater with the repo secret TAURI_SIGNING_PRIVATE_KEY.
+      # Without the secret this step fails, so every release can be installed from inside the app.
+      - name: Build signed installer
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+        run: npx tauri build --config src-tauri/tauri.release.conf.json
 
       - name: Publish release (one command, all files)
         env:
@@ -53,8 +58,17 @@ jobs:
         run: |
           dir=src-tauri/target/release
           ls -la "$dir/bundle/nsis"
-          cp "$dir/dockwatch.exe" "DockWatch_${GITHUB_REF_NAME#v}_x64_portable.exe"
-          gh release create "$GITHUB_REF_NAME" "$dir"/bundle/nsis/*-setup.exe DockWatch_*_portable.exe \
+          v="${GITHUB_REF_NAME#v}"
+          setup="DockWatch_${v}_x64-setup.exe"
+          cp "$dir/dockwatch.exe" "DockWatch_${v}_x64_portable.exe"
+          # latest.json is what the app's updater reads (releases/latest/download/latest.json).
+          SIG="$(cat "$dir/bundle/nsis/$setup.sig")" V="$v" SETUP="$setup" node -e '
+            const e = process.env;
+            const url = "https://github.com/" + e.GITHUB_REPOSITORY + "/releases/download/" + e.GITHUB_REF_NAME + "/" + e.SETUP;
+            require("fs").writeFileSync("latest.json", JSON.stringify({ version: e.V, notes: "See the release page for details.",
+              pub_date: new Date().toISOString(), platforms: { "windows-x86_64": { signature: e.SIG, url } } }, null, 2));'
+          cat latest.json
+          gh release create "$GITHUB_REF_NAME" "$dir/bundle/nsis/$setup" DockWatch_*_portable.exe latest.json \
             --title "DockWatch $GITHUB_REF_NAME" --generate-notes --latest
 
       - name: Check the release
@@ -66,3 +80,4 @@ jobs:
           echo "$files"
           echo "$files" | grep -q -- "-setup.exe"
           echo "$files" | grep -q -- "_portable.exe"
+          echo "$files" | grep -q -- "latest.json"

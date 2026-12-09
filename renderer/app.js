@@ -3,7 +3,9 @@
 const $ = (s, r = document) => r.querySelector(s);
 
 let S = { drives: [], scanning: true, env: null, lastScan: null, error: null };
-let settings = { unit: 'C', tempWarn: 50, view: 'auto', density: 'comfortable', muted: [], historyDays: 1 };
+let settings = { unit: 'C', tempWarn: 50, view: 'auto', density: 'comfortable', muted: [], historyDays: 1, autoUpdate: true };
+const REPO = 'https://github.com/mohamedfashraf/DockWatch';
+let updateLater = null; // version the user postponed this session
 let openId = null;
 let tab = 'overview';
 let histCache = {};
@@ -90,6 +92,14 @@ function renderBanner() {
       <div class="b-act"><button class="btn primary" data-act="admin">Restart as administrator</button></div></div>`;
   } else if (S.error) {
     html = `<div class="banner"><div class="b-ico">${ICONS.alert}</div><div class="b-txt"><b>Scan problem</b><span>${esc(S.error)}</span></div><div class="b-act"><button class="btn" data-act="refresh">Try again</button></div></div>`;
+  } else if (S.update && S.update.status === 'downloading') {
+    const p = S.update.progress || 0;
+    html = `<div class="banner"><div class="b-ico">${ICONS.update}</div><div class="b-txt"><b>Downloading DockWatch ${esc(S.update.version)}… ${p}%</b>
+      <span>DockWatch closes, installs the update and opens again by itself.</span><div class="progress"><i style="width:${p}%"></i></div></div></div>`;
+  } else if (S.update && S.update.status === 'available' && updateLater !== S.update.version) {
+    html = `<div class="banner"><div class="b-ico">${ICONS.update}</div><div class="b-txt"><b>DockWatch ${esc(S.update.version)} is available</b>
+      <span>${S.app && S.app.portable ? 'Download the new version from GitHub.' : 'Installing takes a few seconds and restarts the app. Monitoring settings and history are kept.'}</span></div>
+      <div class="b-act"><button class="btn primary" data-act="update-install">${S.app && S.app.portable ? 'Download' : 'Install and restart'}</button><button class="btn" data-act="whatsnew">What's new</button><button class="btn ghost" data-act="update-later">Later</button></div></div>`;
   } else if (env && env.demo) {
     html = `<div class="banner info"><div class="b-ico">${ICONS.info}</div><div class="b-txt"><b>Demo mode</b><span>Showing sample drives. Run <code>npm run tauri:dev</code> (as administrator) to monitor your real dock.</span></div></div>`;
   }
@@ -420,6 +430,7 @@ function render() {
   applyDensity();
   renderBanner(); renderSummary(); renderDrives();
   if (openId) renderDrawer();
+  if (settingsOpen()) syncSettings();
 }
 
 // ---------------- events ----------------
@@ -435,13 +446,19 @@ document.addEventListener('click', async (e) => {
   if (t.dataset.theme) { settings = await api.setSettings({ theme: t.dataset.theme }); return syncSettings(); }
   if (t.dataset.density) return setDensity(t.dataset.density);
   if (t.dataset.range) { settings = await api.setSettings({ historyDays: Number(t.dataset.range) }); return renderDrawer(); }
-  if (t.dataset.unit) { settings = await api.setSettings({ unit: t.dataset.unit }); syncSettings(); return render(); }
-  if (t.dataset.close != null) return $('#settingsModal').classList.remove('on');
+  if (t.dataset.unit) { settings = await api.setSettings({ unit: t.dataset.unit }); return render(); }
   const act = t.dataset.act;
   if (!act) return;
   const run = async (p, okMsg) => { t.disabled = true; try { const r = await p; if (r && r.ok === false) toast(r.message || 'Failed', true); else if (r && r.message) toast(r.message); else if (okMsg) toast(okMsg); return r; } catch (err) { toast(String(err.message || err), true); } finally { t.disabled = false; } };
   switch (act) {
     case 'close': return closeDrawer();
+    case 'settings-close': return closeSettings();
+    case 'github': return api.openUrl(REPO);
+    case 'whatsnew': return api.openUrl(`${REPO}/releases/latest`);
+    case 'update-later': updateLater = S.update && S.update.version; return renderBanner();
+    case 'update-check': return run(api.checkUpdate());
+    case 'update-install': return run(api.installUpdate());
+    case 'unmute-all': settings = await api.setSettings({ muted: [] }); toast('Alerts are on for every drive'); return render();
     case 'install': await api.installSmartctl(); return toast('Installer opened in a terminal window — press “Check again” when it finishes');
     case 'site': return api.openUrl('https://www.smartmontools.org/wiki/Download');
     case 'recheck': return run(api.recheck());
@@ -475,10 +492,26 @@ document.addEventListener('click', async (e) => {
 
 $('#btnRefresh').addEventListener('click', () => api.refresh());
 $('#scrim').addEventListener('click', closeDrawer);
-$('#btnSettings').addEventListener('click', () => { syncSettings(); $('#settingsModal').classList.add('on'); });
-$('#settingsModal').addEventListener('click', (e) => { if (e.target.id === 'settingsModal') e.currentTarget.classList.remove('on'); });
+const settingsOpen = () => $('#settingsPage').classList.contains('on');
+function openSettings() {
+  closeDrawer(); syncSettings();
+  const pg = $('#settingsPage');
+  pg.classList.add('on'); pg.setAttribute('aria-hidden', 'false'); pg.scrollTop = 0;
+  $('#main').setAttribute('inert', ''); $('#btnSettings').classList.add('on');
+  setTimeout(() => pg.focus({ preventScroll: true }), 50); // keyboard users land on the page, Tab reaches Back first
+}
+function closeSettings() {
+  const pg = $('#settingsPage');
+  if (!pg.classList.contains('on')) return;
+  const hadFocus = pg.contains(document.activeElement);
+  pg.classList.remove('on'); pg.setAttribute('aria-hidden', 'true');
+  $('#main').removeAttribute('inert'); $('#btnSettings').classList.remove('on');
+  if (hadFocus) $('#btnSettings').focus();
+}
+$('#btnSettings').addEventListener('click', () => (settingsOpen() ? closeSettings() : openSettings()));
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { $('#settingsModal').classList.remove('on'); closeDrawer(); }
+  if (e.key === 'Escape') { if ($('#drawer').classList.contains('on')) closeDrawer(); else closeSettings(); }
+  if ((e.ctrlKey || e.metaKey) && e.key === ',') { e.preventDefault(); settingsOpen() ? closeSettings() : openSettings(); }
   if (e.key === 'F5') { e.preventDefault(); api.refresh(); }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') { e.preventDefault(); setDensity(settings.density === 'compact' ? 'comfortable' : 'compact'); }
   if (e.key === 'Enter' && e.target.classList && e.target.classList.contains('card')) openDrawer(e.target.dataset.id);
@@ -496,7 +529,13 @@ async function setDensity(v) { settings = await api.setSettings({ density: v });
 
 function syncSettings() {
   $('#sPoll').value = String(settings.pollMinutes);
-  $('#sTemp').value = settings.tempWarn;
+  if (document.activeElement !== $('#sTemp')) $('#sTemp').value = settings.unit === 'F' ? Math.round(settings.tempWarn * 9 / 5 + 32) : settings.tempWarn;
+  $('#sTemp').min = settings.unit === 'F' ? 95 : 35; $('#sTemp').max = settings.unit === 'F' ? 158 : 70;
+  $('#sTempUnit').textContent = `°${settings.unit}`;
+  $('#sAuto').checked = settings.autoUpdate !== false;
+  const muted = (settings.muted || []).length;
+  $('#sMutedTxt').textContent = muted ? `${muted} drive${muted === 1 ? '' : 's'} won't send alerts` : 'None. Mute a drive from its details panel.';
+  $('#sUnmute').hidden = !muted;
   $('#sNotify').checked = !!settings.notify;
   $('#sNoWake').checked = !!settings.noWake;
   $('#sTray').checked = !!settings.minimizeToTray;
@@ -504,14 +543,30 @@ function syncSettings() {
   document.querySelectorAll('#sTheme button').forEach((b) => b.classList.toggle('on', b.dataset.theme === (settings.theme || 'system')));
   document.querySelectorAll('#sUnit button').forEach((b) => b.classList.toggle('on', b.dataset.unit === settings.unit));
   const env = S.env || {};
-  $('#aboutLine').textContent = `DockWatch 1.1 · smartctl ${env.version || 'not found'}${env.smartctl && !env.demo ? ` (${env.smartctl})` : ''} · free & open source`;
+  $('#sSmart').textContent = env.demo ? 'Demo mode: sample drives, smartctl not used' : env.smartctl ? `smartctl ${env.version || ''} · ${env.smartctl}` : 'Not found. Install it from the banner on the main screen.';
+  const app = S.app || {}; const u = S.update || {};
+  $('#sVer').textContent = `DockWatch ${app.version || ''}${app.portable ? ' (portable)' : ''}`;
+  const btn = $('#sUpdBtn');
+  const when = u.checked ? ` · checked ${ago(u.checked)}` : '';
+  const txt = { checking: 'Checking GitHub…', current: `You're up to date${when}`, available: `Version ${u.version} is available`,
+    downloading: `Downloading ${u.version}… ${u.progress || 0}%`, error: `Couldn't reach GitHub${when}` }[u.status];
+  $('#sUpdTxt').textContent = env.demo ? 'Updates are off in demo mode' : txt || 'Checks GitHub for new versions';
+  btn.dataset.act = u.status === 'available' ? 'update-install' : 'update-check';
+  btn.textContent = u.status === 'available' ? (app.portable ? 'Download' : 'Install and restart') : 'Check for updates';
+  btn.className = `btn${u.status === 'available' ? ' primary' : ''}`;
+  btn.disabled = !!env.demo || u.status === 'checking' || u.status === 'downloading';
 }
 const bindSetting = (sel, key, conv) => $(sel).addEventListener('change', async (e) => {
   settings = await api.setSettings({ [key]: conv(e.target) });
   render();
 });
 bindSetting('#sPoll', 'pollMinutes', (el) => Number(el.value));
-bindSetting('#sTemp', 'tempWarn', (el) => Math.min(70, Math.max(35, Number(el.value) || 50)));
+bindSetting('#sTemp', 'tempWarn', (el) => {
+  const v = Number(el.value); const c = settings.unit === 'F' ? Math.round((v - 32) * 5 / 9) : v;
+  return Math.min(70, Math.max(35, Number.isFinite(c) && el.value !== '' ? c : 50));
+});
+bindSetting('#sAuto', 'autoUpdate', (el) => el.checked);
+$('#sTemp').addEventListener('blur', () => setTimeout(syncSettings, 0)); // show the clamped value
 bindSetting('#sNotify', 'notify', (el) => el.checked);
 bindSetting('#sNoWake', 'noWake', (el) => el.checked);
 bindSetting('#sTray', 'minimizeToTray', (el) => el.checked);

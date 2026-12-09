@@ -14,6 +14,9 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, State, WebviewWindow, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_updater::UpdaterExt;
+
+const RELEASES: &str = "https://github.com/mohamedfashraf/DockWatch/releases";
 
 #[derive(Default)]
 struct Memo {
@@ -40,6 +43,7 @@ struct Core {
     prev_serials: Mutex<Option<HashSet<String>>>,
     scanning: AtomicBool,
     tray_hint: AtomicBool,
+    update_seen: Mutex<String>,
 }
 
 type CoreState<'a> = State<'a, Arc<Core>>;
@@ -51,7 +55,7 @@ fn now_ms() -> u64 {
 fn defaults() -> Value {
     json!({ "pollMinutes": 5, "tempWarn": 50, "notify": true, "noWake": true, "minimizeToTray": true,
             "launchAtLogin": false, "unit": "C", "view": "auto", "theme": "system", "density": "comfortable",
-            "muted": [], "historyDays": 1 })
+            "muted": [], "historyDays": 1, "autoUpdate": true })
 }
 
 fn load_json(path: &PathBuf, def: Value) -> Value {
@@ -621,6 +625,120 @@ fn win_close(window: WebviewWindow) {
     let _ = window.close();
 }
 
+// ---------------- updates ----------------
+
+/// The NSIS installer leaves uninstall.exe next to the app; the portable exe has none, so it can't update in place.
+fn is_portable() -> bool {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(|d| !d.join("uninstall.exe").exists())).unwrap_or(true)
+}
+
+fn set_update(app: &AppHandle, v: Value) {
+    core(app).state.lock().unwrap()["update"] = v;
+    push(app);
+}
+
+async fn check_update(app: &AppHandle, manual: bool) -> Value {
+    let c = core(app);
+    if c.demo {
+        return json!({ "ok": false, "message": "Updates are off in demo mode" });
+    }
+    if manual {
+        set_update(app, json!({ "status": "checking" }));
+    }
+    let res = match app.updater() {
+        Ok(u) => u.check().await,
+        Err(e) => Err(e),
+    };
+    match res {
+        Ok(Some(u)) => {
+            set_update(app, json!({ "status": "available", "version": u.version, "notes": u.body, "checked": now_ms() }));
+            if !manual {
+                let mut seen = c.update_seen.lock().unwrap();
+                if *seen != u.version {
+                    seen.clone_from(&u.version);
+                    notify(app, "DockWatch update available", &format!("Version {} is ready. Open DockWatch to install it.", u.version));
+                }
+            }
+            json!({ "ok": true, "message": format!("DockWatch {} is available", u.version) })
+        }
+        Ok(None) => {
+            set_update(app, json!({ "status": "current", "checked": now_ms() }));
+            json!({ "ok": true, "message": "DockWatch is up to date" })
+        }
+        Err(e) => {
+            let keep = c.state.lock().unwrap()["update"]["status"] == "available";
+            if manual || !keep {
+                set_update(app, json!({ "status": "error", "error": e.to_string(), "checked": now_ms() }));
+            }
+            json!({ "ok": false, "message": "Couldn't reach GitHub to check for updates" })
+        }
+    }
+}
+
+#[tauri::command]
+async fn update_check(app: AppHandle) -> Value {
+    check_update(&app, true).await
+}
+
+#[tauri::command]
+async fn update_install(app: AppHandle) -> Value {
+    if core(&app).demo {
+        return json!({ "ok": false, "message": "Updates are off in demo mode" });
+    }
+    if is_portable() {
+        app_open_url(format!("{RELEASES}/latest"));
+        return json!({ "ok": true, "message": "Opened the download page: the portable app can't update itself" });
+    }
+    let upd = match app.updater() {
+        Ok(u) => u.check().await,
+        Err(e) => Err(e),
+    };
+    let upd = match upd {
+        Ok(Some(u)) => u,
+        Ok(None) => return json!({ "ok": false, "message": "DockWatch is already up to date" }),
+        Err(_) => return json!({ "ok": false, "message": "Couldn't reach GitHub to download the update" }),
+    };
+    let version = upd.version.clone();
+    set_update(&app, json!({ "status": "downloading", "version": version, "progress": 0 }));
+    let (a2, v2) = (app.clone(), version.clone());
+    let (mut got, mut last) = (0u64, 0u64);
+    let res = upd
+        .download_and_install(
+            move |n, total| {
+                got += n as u64;
+                if let Some(t) = total.filter(|t| *t > 0) {
+                    let pct = (got * 100 / t).min(100);
+                    if pct != last {
+                        last = pct;
+                        set_update(&a2, json!({ "status": "downloading", "version": v2, "progress": pct }));
+                    }
+                }
+            },
+            || {},
+        )
+        .await;
+    match res {
+        // On Windows the installer takes over and this process exits; elsewhere restart into the new version.
+        Ok(()) => app.restart(),
+        Err(e) => {
+            set_update(&app, json!({ "status": "available", "version": version }));
+            json!({ "ok": false, "message": format!("Update failed: {e}") })
+        }
+    }
+}
+
+fn start_update_checks(app: AppHandle) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(20)); // let the first scan finish first
+        loop {
+            if core(&app).flag("autoUpdate") {
+                tauri::async_runtime::block_on(check_update(&app, false));
+            }
+            std::thread::sleep(Duration::from_secs(6 * 3600));
+        }
+    });
+}
+
 // ---------------- background loop ----------------
 
 fn start_scheduler(app: AppHandle) {
@@ -660,6 +778,7 @@ fn main() {
         // Must be first: a second launch (e.g. autostart + manual) focuses the running window instead.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_window(app)))
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             let handle = app.handle().clone();
             let dir = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("DockWatch"));
@@ -674,7 +793,8 @@ fn main() {
                 dir,
                 history_file,
                 env: Mutex::new(None),
-                state: Mutex::new(json!({ "drives": [], "lastScan": null, "scanning": true, "error": null, "env": null, "bench": bench })),
+                state: Mutex::new(json!({ "drives": [], "lastScan": null, "scanning": true, "error": null, "env": null, "bench": bench,
+                    "app": { "version": app.package_info().version.to_string(), "portable": is_portable() }, "update": null })),
                 settings: Mutex::new(settings),
                 history: Mutex::new(history),
                 bench_file,
@@ -683,6 +803,7 @@ fn main() {
                 prev_serials: Mutex::new(None),
                 scanning: AtomicBool::new(false),
                 tray_hint: AtomicBool::new(false),
+                update_seen: Mutex::new(String::new()),
             }));
             build_tray(&handle)?;
             // Started hidden (logon task): tray only, no WebView2 until the user opens the window.
@@ -693,6 +814,9 @@ fn main() {
             }
             let h2 = handle.clone();
             std::thread::spawn(move || refresh(&h2, true));
+            if !demo {
+                start_update_checks(handle.clone());
+            }
             start_scheduler(handle);
             Ok(())
         })
@@ -709,6 +833,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             state_get, scan_now, drive_selftest, drive_teststatus, drive_aborttest, drive_standby, drive_eject, drive_open,
             drive_bench, app_save_file, history_get, settings_get, settings_set, app_recheck, app_open_url, app_install_smartctl, app_relaunch_admin,
+            update_check, update_install,
             win_minimize, win_toggle_max, win_drag, win_close
         ])
         .build(tauri::generate_context!())

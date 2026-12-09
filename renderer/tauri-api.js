@@ -23,6 +23,8 @@
     installSmartctl: () => invoke('app_install_smartctl'),
     recheck: () => invoke('app_recheck'),
     openUrl: (url) => invoke('app_open_url', { url }),
+    checkUpdate: () => invoke('update_check'),
+    installUpdate: () => invoke('update_install'),
     onState: (cb) => {
       let un = null;
       listen('state', (e) => cb(e.payload)).then((u) => { un = u; });

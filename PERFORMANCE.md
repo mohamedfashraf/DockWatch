@@ -3,7 +3,7 @@
 DockWatch runs all day in the tray, so it has to cost almost nothing. This page has the measured numbers for the
 Tauri (Rust) build that ships in Releases, next to the Electron build it replaced (removed from the repo after 1.1.0).
 
-**Summary:** the installer is **1.35 MB**. In the tray DockWatch is **one process using 5.6 MB** of private memory,
+**Summary:** the installer is **1.65 MB** (1.35 MB before the in-app updater was added in 1.2.0). In the tray DockWatch is **one process using 5.6 MB** of private memory,
 with no measurable CPU. With the window open it uses about 120 MB, all of that in WebView2, the browser engine
 built into Windows that draws the window.
 
@@ -11,7 +11,7 @@ built into Windows that draws the window.
 
 | | **DockWatch (Tauri)** | Same app on Electron | Difference |
 |---|---:|---:|---:|
-| Installer | **1.35 MB** | not built (Electron runtime alone is 358 MB unpacked) | |
+| Installer | **1.65 MB** | not built (Electron runtime alone is 358 MB unpacked) | |
 | Program file | **3.8 MB** `dockwatch.exe` | 239 MB `electron.exe` + 119 MB runtime files | ~94× smaller |
 | **In the tray: private memory** | **5.6 MB** | 203.5 MB | **36× less** |
 | In the tray: working set | 32 MB | 365 MB | 11× less |

@@ -51,33 +51,61 @@
   <div class="scrim" id="scrim"></div>
   <aside class="drawer" id="drawer" aria-hidden="true"></aside>
 
-  <div class="modal" id="settingsModal" aria-hidden="true">
-    <div class="modal-card">
-      <div class="modal-head">
-        <h3>Settings</h3>
-        <button class="icon-btn" data-close title="Close" aria-label="Close settings"><i data-i="close"></i></button>
+  <section class="page" id="settingsPage" tabindex="-1" aria-hidden="true" aria-labelledby="setTitle">
+    <div class="page-inner">
+      <div class="page-head">
+        <button class="icon-btn" data-act="settings-close" title="Back to drives (Esc)" aria-label="Back to drives"><i data-i="back"></i></button>
+        <h2 id="setTitle">Settings</h2>
       </div>
-      <div class="set-row"><div><b>Check drives every</b><span>Background SMART polling interval</span></div>
-        <select id="sPoll"><option value="1">1 minute</option><option value="5">5 minutes</option><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">1 hour</option></select></div>
-      <div class="set-row"><div><b>Temperature warning</b><span>Notify when a drive reaches this temperature</span></div>
-        <div class="num"><input type="number" id="sTemp" min="35" max="70" step="1" /><em>°C</em></div></div>
-      <div class="set-row"><div><b>Appearance</b><span>Black, white, or follow Windows</span></div>
-        <div class="seg small" id="sTheme"><button data-theme="system">Auto</button><button data-theme="dark">Black</button><button data-theme="light">White</button></div></div>
-      <div class="set-row"><div><b>Layout</b><span>Compact fits more drives on a small screen</span></div>
-        <div class="seg small" id="sDensity"><button data-density="comfortable">Cards</button><button data-density="compact">Compact</button></div></div>
-      <div class="set-row"><div><b>Temperature unit</b><span>How temperatures are displayed</span></div>
-        <div class="seg small" id="sUnit"><button data-unit="C">°C</button><button data-unit="F">°F</button></div></div>
-      <div class="set-row"><div><b>Desktop notifications</b><span>Hot drives, new bad sectors, connect / remove</span></div>
-        <label class="switch"><input type="checkbox" id="sNotify" /><i></i></label></div>
-      <div class="set-row"><div><b>Don't wake sleeping drives</b><span>Background checks skip drives the dock spun down</span></div>
-        <label class="switch"><input type="checkbox" id="sNoWake" /><i></i></label></div>
-      <div class="set-row"><div><b>Keep running in tray</b><span>Closing the window keeps monitoring active</span></div>
-        <label class="switch"><input type="checkbox" id="sTray" /><i></i></label></div>
-      <div class="set-row"><div><b>Start with Windows</b><span>Launch hidden in the tray at sign-in (installed app)</span></div>
-        <label class="switch"><input type="checkbox" id="sLogin" /><i></i></label></div>
-      <p class="muted tiny" id="aboutLine"></p>
+
+      <h3 class="grp">Monitoring</h3>
+      <div class="set-card">
+        <div class="set-row"><div><b>Check drives every</b><span>How often DockWatch reads SMART data in the background</span></div>
+          <select id="sPoll" aria-label="Check drives every"><option value="1">1 minute</option><option value="5">5 minutes</option><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">1 hour</option></select></div>
+        <div class="set-row"><div><b>Let sleeping drives sleep</b><span>Background checks skip drives the dock has spun down</span></div>
+          <label class="switch"><input type="checkbox" id="sNoWake" aria-label="Let sleeping drives sleep" /><i></i></label></div>
+      </div>
+
+      <h3 class="grp">Alerts</h3>
+      <div class="set-card">
+        <div class="set-row"><div><b>Desktop notifications</b><span>Hot drives, new bad sectors, drives connected or removed</span></div>
+          <label class="switch"><input type="checkbox" id="sNotify" aria-label="Desktop notifications" /><i></i></label></div>
+        <div class="set-row"><div><b>Temperature warning</b><span>Alert when a drive reaches this temperature</span></div>
+          <div class="num"><input type="number" id="sTemp" min="35" max="70" step="1" aria-label="Temperature warning in degrees" /><em id="sTempUnit">°C</em></div></div>
+        <div class="set-row"><div><b>Muted drives</b><span id="sMutedTxt">None. Mute a drive from its details panel.</span></div>
+          <button class="btn" data-act="unmute-all" id="sUnmute">Unmute all</button></div>
+      </div>
+
+      <h3 class="grp">Appearance</h3>
+      <div class="set-card">
+        <div class="set-row"><div><b>Theme</b><span>Auto follows Windows</span></div>
+          <div class="seg small" id="sTheme" role="group" aria-label="Theme"><button data-theme="system">Auto</button><button data-theme="dark">Black</button><button data-theme="light">White</button></div></div>
+        <div class="set-row"><div><b>Layout</b><span>Compact fits more drives on a small screen (Ctrl+L)</span></div>
+          <div class="seg small" id="sDensity" role="group" aria-label="Layout"><button data-density="comfortable">Cards</button><button data-density="compact">Compact</button></div></div>
+        <div class="set-row"><div><b>Temperature unit</b><span>Used everywhere in the app</span></div>
+          <div class="seg small" id="sUnit" role="group" aria-label="Temperature unit"><button data-unit="C">°C</button><button data-unit="F">°F</button></div></div>
+      </div>
+
+      <h3 class="grp">Startup</h3>
+      <div class="set-card">
+        <div class="set-row"><div><b>Keep running in the tray</b><span>Closing the window keeps monitoring; it uses about 5 MB</span></div>
+          <label class="switch"><input type="checkbox" id="sTray" aria-label="Keep running in the tray" /><i></i></label></div>
+        <div class="set-row"><div><b>Start with Windows</b><span>Opens hidden in the tray when you sign in</span></div>
+          <label class="switch"><input type="checkbox" id="sLogin" aria-label="Start with Windows" /><i></i></label></div>
+      </div>
+
+      <h3 class="grp">Updates &amp; about</h3>
+      <div class="set-card">
+        <div class="set-row"><div><b id="sVer">DockWatch</b><span id="sUpdTxt">Checks GitHub for new versions</span></div>
+          <button class="btn" data-act="update-check" id="sUpdBtn">Check for updates</button></div>
+        <div class="set-row"><div><b>Check for updates automatically</b><span>Every few hours; you choose when to install</span></div>
+          <label class="switch"><input type="checkbox" id="sAuto" aria-label="Check for updates automatically" /><i></i></label></div>
+        <div class="set-row"><div><b>smartmontools</b><span id="sSmart">–</span></div></div>
+        <div class="set-row"><div><b>Free and open source</b><span>MIT licence · icons by Lucide</span></div>
+          <button class="btn ghost" data-act="github"><i data-i="external"></i>GitHub</button></div>
+      </div>
     </div>
-  </div>
+  </section>
 
   <div id="toasts"></div>
   <script src="icons.js"></script>

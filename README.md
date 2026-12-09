@@ -4,13 +4,14 @@ A free, minimal drive-health monitor for Windows, made for USB docks such as the
 It shows a health score, temperatures and their history, SMART attributes, and self-tests, and it can spin drives
 down, eject them safely, and send tray alerts.
 
-**Super light:** 1.35 MB installer, and **5.6 MB of RAM** while it watches your drives from the tray.
+**Super light:** 1.65 MB installer, and **5.6 MB of RAM** while it watches your drives from the tray.
 See [PERFORMANCE.md](PERFORMANCE.md) for the measurements.
 
 ## Download
 
 Get the latest `DockWatch_x.y.z_x64-setup.exe` from [Releases](../../releases/latest).
 There's also a portable `.exe` that runs without installing.
+The installed app updates itself: when a new version is out, a banner offers **Install and restart**.
 
 DockWatch reads SMART data through [smartmontools](https://www.smartmontools.org) (free, GPL). If it isn't
 installed, the app offers a one-click `winget` install. SMART access on Windows needs administrator rights, so
@@ -29,6 +30,7 @@ the app asks for them when it starts.
 - Quick and extended self-tests with live progress, spin down, and safe eject
 - Doesn't wake sleeping drives during background checks
 - Cards or **compact** layout (Ctrl+L), Black, White, or follow Windows
+- Updates itself from GitHub Releases (signed; checked every few hours, you choose when to install)
 - Starts with Windows, hidden in the tray (Task Scheduler logon task, because the app runs elevated)
 
 ## Develop
@@ -59,7 +61,9 @@ Bump the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/C
 git tag v1.0.1; git push origin v1.0.1
 ```
 
-The **Build & Release** workflow builds the installer and the portable exe on GitHub and publishes the release.
+The **Build & Release** workflow builds the installer and the portable exe on GitHub, signs the installer for
+the in-app updater, and publishes the release with `latest.json`. Signing needs the repo secret
+`TAURI_SIGNING_PRIVATE_KEY` (the private key from `npx tauri signer generate`; its public key is in `tauri.conf.json`).
 
 ## Licence
 

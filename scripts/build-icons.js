@@ -33,6 +33,9 @@ const ICONS = {
   download: 'download',
   bell: 'bell',
   bellOff: 'bell-off',
+  back: 'arrow-left',
+  external: 'external-link',
+  update: 'circle-arrow-down',
 };
 
 const dir = path.join(path.dirname(require.resolve('lucide-static/package.json')), 'icons');

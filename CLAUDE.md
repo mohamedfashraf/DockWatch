@@ -32,7 +32,7 @@ npm run icons         # rebuild renderer/icons.js after changing scripts/build-i
 Put Cargo output outside OneDrive (`CARGO_TARGET_DIR`), or builds are very slow.
 
 ## Your task list (in order)
-Done: 0, 1, 2, 4 (installer 1.35 MB, tray 5.6 MB private), 5 (v1.1.0), plus compact mode, Lucide icons, the new app icon, and GitHub releases.
+Done: 0, 1, 2, 4 (installer 1.35 MB, 1.65 MB with the updater; tray 5.6 MB private), 5 (v1.1.0), plus compact mode, Lucide icons, the new app icon, and GitHub releases.
 Task 3, verified on the owner's dock (2026-12-09, smartmontools 7.5): both bays found with plain `-d sat` (no usbjmicron fallback needed),
 models, temps, volumes (D:, M:) and bars correct, speed test ~86–106 MB/s read / 55 MB/s write per bay.
 Still to check by hand (admin window, clicks): a self-test run, spin down and sleep detection, history building up.
@@ -61,11 +61,18 @@ Task 6 done after 1.1.0: Electron backend removed (with Mohamed's OK). Next: tho
 - **Icons: Lucide only, never hand-drawn.** Add an icon to the map in `scripts/build-icons.js`, run `npm run icons`, use `ICONS.<key>`
   (or `<i data-i="key"></i>` in HTML). The app icon is `src-tauri/icons/app-icon.svg` (Lucide hard-drive); regenerate it with `npx tauri icon`.
 - Two layouts: Cards and **Compact** (`settings.density`, Ctrl+L). New drive info must appear in both views.
+- Settings is a full page (`#settingsPage`, Ctrl+,) with grouped cards: Monitoring, Alerts, Appearance, Startup, Updates & about.
 
 ## Git and releases
 - Public repo: github.com/mohamedfashraf/DockWatch. Commit as the owner's git identity. **No Claude co-author trailers.**
 - Release: bump the version in package.json, tauri.conf.json and Cargo.toml, commit "Release x.y.z", push a tag `vx.y.z`.
   `.github/workflows/release.yml` builds and publishes the setup and portable exe. `check.yml` runs on main.
+- **In-app updates** (since 1.2.0): `tauri-plugin-updater` (native-tls, to stay small) reads
+  `releases/latest/download/latest.json`, which the release workflow writes. The installer is signed with the repo
+  secret `TAURI_SIGNING_PRIVATE_KEY`; the owner's copy is `%USERPROFILE%.tauridockwatch-updater.key`. **Losing that key
+  means installed apps can never update again**, and changing the pubkey in tauri.conf.json strands older versions.
+  Local `npm run tauri:build` doesn't sign; `src-tauri/tauri.release.conf.json` turns signing on in CI.
+  The portable exe can't update in place (no uninstall.exe beside it), so it opens the release page instead.
 
 ## Domain notes
 - SMART access on Windows needs **admin**. The UI shows a "Restart as administrator" banner when not elevated.

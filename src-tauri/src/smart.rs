@@ -380,7 +380,8 @@ pub fn assess(d: &Value) -> Value {
         }
     }
     let score = score.clamp(0.0, 100.0).round() as i64;
-    let level = if score >= 85 { "good" } else if score >= 60 { "warn" } else { "bad" };
+    // Any bad sector means the disk is degrading: never call it plain "Healthy", whatever the score.
+    let level = if score >= 85 && realloc == 0.0 && pending == 0.0 { "good" } else if score >= 60 { "warn" } else { "bad" };
     let label = match level { "good" => "Healthy", "warn" => "Needs attention", _ => "At risk" };
     json!({ "score": score, "level": level, "issues": issues, "label": label })
 }
