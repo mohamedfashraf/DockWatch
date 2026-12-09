@@ -1,7 +1,7 @@
 {
   "name": "dockwatch",
   "productName": "DockWatch",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Modern, free drive-health monitor for USB docks such as the SSK dual-bay dock",
   "author": "Mohamed Ashraf Metwally",
   "license": "MIT",
