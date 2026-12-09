@@ -15,13 +15,15 @@ let tray = null;
 let quitting = false;
 let settings;
 let history;
+let bench;
+let benching = false;
 let pollTimer = null;
 let hotplugTimer = null;
 let lastSig = null;
 let prevSerials = null;
 const memo = {}; // per-serial alert memory
 
-const state = { drives: [], lastScan: null, scanning: false, error: null, env: null };
+const state = { drives: [], lastScan: null, scanning: false, error: null, env: null, bench: {} };
 
 const DEFAULTS = {
   pollMinutes: 5,
@@ -34,6 +36,8 @@ const DEFAULTS = {
   view: 'auto',
   theme: 'system',
   density: 'comfortable',
+  muted: [],
+  historyDays: 1,
 };
 
 const themeColors = () => (nativeTheme.shouldUseDarkColors ? { bg: '#000000', fg: '#a1a1a1' } : { bg: '#ffffff', fg: '#666666' });
@@ -170,7 +174,10 @@ function recordHistory(drives) {
     const last = arr[arr.length - 1];
     if (last && now - last.t < 60000) continue;
     arr.push({ t: now, temp: d.temp, score: d.health && d.health.score, realloc: d.realloc, pending: d.pending });
-    if (arr.length > 2000) arr.splice(0, arr.length - 2000);
+    // Keep 30 days (the longest chart range), capped so the file stays small.
+    const keepFrom = now - 30 * 86400000;
+    while (arr.length && arr[0].t < keepFrom) arr.shift();
+    if (arr.length > 10000) arr.splice(0, arr.length - 10000);
   }
   history.save();
 }
@@ -179,9 +186,11 @@ function checkAlerts(drives) {
   const now = Date.now();
   const live = drives.filter((d) => d.serial);
   const serials = new Set(live.map((d) => d.serial));
+  const muted = new Set(settings.data.muted || []);
+  const say = (serial, title, body) => { if (!muted.has(serial)) notify(title, body); };
   if (prevSerials) {
-    for (const d of live) if (!prevSerials.has(d.serial) && d.isUsb) notify('Drive connected', `${d.model} (${fmtCap(d.capacity)}) — health ${d.health.score ?? '?'}%`);
-    for (const s of prevSerials) if (!serials.has(s)) notify('Drive removed', `${(memo[s] && memo[s].model) || 'A drive'} was disconnected`);
+    for (const d of live) if (!prevSerials.has(d.serial) && d.isUsb) say(d.serial, 'Drive connected', `${d.model} (${fmtCap(d.capacity)}) — health ${d.health.score ?? '?'}%`);
+    for (const s of prevSerials) if (!serials.has(s)) say(s, 'Drive removed', `${(memo[s] && memo[s].model) || 'A drive'} was disconnected`);
   }
   prevSerials = serials;
 
@@ -189,13 +198,13 @@ function checkAlerts(drives) {
     if (d.asleep) continue;
     const m = memo[d.serial] || (memo[d.serial] = { first: true });
     if (!m.first) {
-      if (d.health.level === 'bad' && m.level !== 'bad') notify('Drive at risk', `${d.model}: ${d.health.issues[0] || 'health dropped'}. Back up your data.`);
-      if (d.realloc > (m.realloc || 0)) notify('Reallocated sectors increased', `${d.model}: ${m.realloc || 0} → ${d.realloc}`);
-      if (d.pending > (m.pending || 0)) notify('Pending sectors detected', `${d.model}: ${d.pending} unstable sectors`);
+      if (d.health.level === 'bad' && m.level !== 'bad') say(d.serial, 'Drive at risk', `${d.model}: ${d.health.issues[0] || 'health dropped'}. Back up your data.`);
+      if (d.realloc > (m.realloc || 0)) say(d.serial, 'Reallocated sectors increased', `${d.model}: ${m.realloc || 0} → ${d.realloc}`);
+      if (d.pending > (m.pending || 0)) say(d.serial, 'Pending sectors detected', `${d.model}: ${d.pending} unstable sectors`);
     }
     if (d.temp != null && d.temp >= settings.data.tempWarn && now - (m.tempAt || 0) > 30 * 60000) {
       m.tempAt = now;
-      notify('Drive temperature high', `${d.model} is at ${d.temp}°C (limit ${settings.data.tempWarn}°C). Improve airflow around the dock.`);
+      say(d.serial, 'Drive temperature high', `${d.model} is at ${d.temp}°C (limit ${settings.data.tempWarn}°C). Improve airflow around the dock.`);
     }
     Object.assign(m, { first: false, level: d.health.level, realloc: d.realloc, pending: d.pending, model: d.model });
   }
@@ -246,6 +255,28 @@ function wireIpc() {
     const err = await shell.openPath(`${letter}:\\`);
     return { ok: !err, message: err };
   });
+  ipcMain.handle('drive:bench', async (_e, id) => {
+    const d = findDrive(id);
+    if (!d) return { ok: false, message: 'Drive not found' };
+    if (d.asleep) return { ok: false, message: 'Wake the drive first' };
+    const vol = (d.volumes || []).filter((v) => v.letter).sort((a, b) => (b.free || 0) - (a.free || 0))[0];
+    if (!vol) return { ok: false, message: 'The speed test needs a volume with a drive letter' };
+    if (benching) return { ok: false, message: 'A speed test is already running' };
+    benching = true;
+    try {
+      const r = await smart.benchmark(vol.letter, vol.free, d.kind);
+      if (r.ok && d.serial) { state.bench[d.serial] = r; bench.data[d.serial] = r; bench.save(); push(); }
+      return r;
+    } finally { benching = false; }
+  });
+  ipcMain.handle('app:saveFile', (_e, name, content) => {
+    const safe = String(name).replace(/[^A-Za-z0-9_. -]/g, '_').slice(0, 120);
+    if (!/.csv$/i.test(safe) || safe.startsWith('.')) return { ok: false, message: 'Only CSV exports are allowed' };
+    const file = path.join(app.getPath('downloads'), safe);
+    try { fs.writeFileSync(file, String(content)); } catch (e) { return { ok: false, message: `Could not save: ${e.message}` }; }
+    shell.showItemInFolder(file);
+    return { ok: true, message: `Saved to Downloads\\${safe}` };
+  });
   ipcMain.handle('history:get', (_e, serial) => history.data[serial] || []);
   ipcMain.handle('settings:get', () => settings.data);
   ipcMain.handle('settings:set', (_e, patch) => {
@@ -288,6 +319,8 @@ app.whenReady().then(async () => {
   const dir = app.getPath('userData');
   settings = new JsonStore(path.join(dir, 'settings.json'), DEFAULTS);
   history = new JsonStore(path.join(dir, smart.DEMO ? 'history-demo.json' : 'history.json'), {});
+  bench = new JsonStore(path.join(dir, smart.DEMO ? 'bench-demo.json' : 'bench.json'), {});
+  state.bench = { ...bench.data };
   Menu.setApplicationMenu(null);
   nativeTheme.themeSource = ['dark', 'light'].includes(settings.data.theme) ? settings.data.theme : 'system';
   nativeTheme.on('updated', applyTheme);

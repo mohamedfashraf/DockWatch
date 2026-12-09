@@ -29,6 +29,10 @@ const ICONS = {
   maximize: 'square',
   cards: 'layout-grid',
   compact: 'rows-3',
+  gauge: 'gauge',
+  download: 'download',
+  bell: 'bell',
+  bellOff: 'bell-off',
 };
 
 const dir = path.join(path.dirname(require.resolve('lucide-static/package.json')), 'icons');

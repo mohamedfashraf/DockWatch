@@ -12,6 +12,8 @@ contextBridge.exposeInMainWorld('api', {
   standby: (id) => inv('drive:standby', id),
   eject: (id) => inv('drive:eject', id),
   openVolume: (letter) => inv('drive:open', letter),
+  benchmark: (id) => inv('drive:bench', id),
+  saveFile: (name, content) => inv('app:saveFile', name, content),
   history: (serial) => inv('history:get', serial),
   getSettings: () => inv('settings:get'),
   setSettings: (patch) => inv('settings:set', patch),

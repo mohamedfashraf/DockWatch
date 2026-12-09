@@ -21,7 +21,11 @@ the app asks for them when it starts.
 - Health score (0 to 100) per drive, from reallocated, pending and uncorrectable sectors, SSD and NVMe wear,
   temperature, and self-test results
 - Finds both bays of JMicron/ASMedia dual-bay docks (`sat`, then `usbjmicron,0/1` fallbacks)
-- Temperature history chart, plus alerts for high temperature, new bad sectors, and drives connected or removed
+- Temperature history chart (24 h, 7 days or 30 days), plus alerts for high temperature, new bad sectors, and
+  drives connected or removed. Alerts can be muted per drive.
+- Sequential read/write **speed test** per bay, through a 512 MB temp file with Windows caching off (it never
+  writes to the raw disk, and deletes the file afterwards)
+- **CSV export** of a drive's info, SMART attributes, self-test log and history to your Downloads folder
 - Quick and extended self-tests with live progress, spin down, and safe eject
 - Doesn't wake sleeping drives during background checks
 - Cards or **compact** layout (Ctrl+L), Black, White, or follow Windows

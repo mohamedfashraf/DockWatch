@@ -39,8 +39,11 @@ npm run icons         # rebuild renderer/icons.js after changing scripts/build-i
 Put Cargo output outside OneDrive (`CARGO_TARGET_DIR`), or builds are very slow.
 
 ## Your task list (in order)
-Done: 0, 1, 2, 4 (installer 1.35 MB, tray 5.6 MB private), plus compact mode, Lucide icons, the new app icon, and GitHub releases.
-Next: **3** (real drives, needs admin and smartmontools), then 5 and 6.
+Done: 0, 1, 2, 4 (installer 1.35 MB, tray 5.6 MB private), 5 (v1.1.0), plus compact mode, Lucide icons, the new app icon, and GitHub releases.
+Task 3, verified on the owner's dock (2026-12-09, smartmontools 7.5): both bays found with plain `-d sat` (no usbjmicron fallback needed),
+models, temps, volumes (D:, M:) and bars correct, speed test ~86–106 MB/s read / 55 MB/s write per bay.
+Still to check by hand (admin window, clicks): a self-test run, spin down and sleep detection, history building up.
+Next: those checks, then 6.
 
 0. **Create the VS Code setup** (it couldn't be written remotely): `.vscode/extensions.json` recommending
    rust-analyzer, tauri-apps.tauri-vscode, even-better-toml and anthropic.claude-code; `.vscode/settings.json` with
@@ -50,7 +53,10 @@ Next: **3** (real drives, needs admin and smartmontools), then 5 and 6.
 2. Run `npm run tauri:demo`: every screen must look and behave like `npm run demo` (cards, drawer tabs, self-test progress, settings, theme switch, custom title bar buttons, dragging).
 3. Run with real drives (admin). Verify detection of both dock bays (`sat`, then `usbjmicron,0/1` fallback), drive letters and volume bars, temperature history, sleep detection (`-n standby`), and the self-test flow.
 4. Make the release build: `npm run tauri:build`. Target installer is under 10 MB and idle RAM in the tray is about 40 MB. Optionally bundle `smartctl.exe` in `vendor/smartctl/`.
-5. Nice to have: per-bay read/write **speed benchmark**, CSV export of SMART data, mute alerts per drive, and an "x days of history" range on the temp chart.
+5. Done in 1.1.0: per-bay **speed test** (Rust only: unbuffered, write-through I/O on a 512 MB temp file; Electron returns
+   demo numbers or says it's Tauri-only), CSV export to Downloads (`app_save_file`, .csv only), per-drive mute
+   (`settings.muted`, serials), and a 24 h / 7 d / 30 d chart range (`settings.historyDays`; history keeps 30 days).
+   `cargo test --release -- --ignored` runs the real benchmark on a temp file.
 6. Once Tauri works fully, ask Mohamed before removing the Electron backend.
 
 ## Design rules (strict)
@@ -73,6 +79,8 @@ Next: **3** (real drives, needs admin and smartmontools), then 5 and 6.
 - SMART access on Windows needs **admin**. The UI shows a "Restart as administrator" banner when not elevated.
 - smartctl exit codes are bitmasks: parse the JSON anyway; only bits 0–1 mean the command failed.
 - `/dev/sdX` on Windows maps to `\\.\PhysicalDriveN` (a=0). Match volumes by disk number, then by serial.
+- The SSK dock reports **the same USB serial for both bays** (`Get-Disk`), so volume matching must use the disk number.
+- `smartctl --version` acts immediately: pass `-j` **before** it, or the output is plain text.
 - Attribute 199 (CRC) almost always means cable or dock, not the disk. Say so in the UI.
 - Offline clone is a hardware feature of the dock; software can't control it.
 - Elevated apps can't autostart via the Run key, so use a Task Scheduler logon task with `/RL HIGHEST` (done in Rust; the Electron build still uses `setLoginItemSettings`).

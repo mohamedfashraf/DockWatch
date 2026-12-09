@@ -162,6 +162,13 @@ main::-webkit-scrollbar-thumb, .drawer-body::-webkit-scrollbar-thumb { backgroun
 .tag { font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--line-2); color: var(--fg-2); letter-spacing: .02em; text-transform: uppercase; }
 .tag.usb { background: var(--invert-bg); color: var(--invert-fg); border-color: var(--invert-bg); }
 .tag.live { border-style: dashed; color: var(--fg); }
+.tag.muted { display: grid; place-items: center; padding: 2px 5px; }
+.tag.muted .i { width: 12px; height: 12px; }
+
+/* Last speed test, under the volumes on a card */
+.speed { display: flex; align-items: center; gap: 14px; margin: -4px 0 16px; font-size: 12px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.speed .i { width: 14px; height: 14px; }
+.speed b { color: var(--fg); font-weight: 600; }
 
 .c-body { display: flex; align-items: center; gap: 22px; margin: 22px 0 18px; }
 .ring { position: relative; width: 96px; height: 96px; flex: none; }
@@ -271,6 +278,19 @@ table.attrs tr.fail td { color: var(--danger); font-weight: 600; }
 .test-card p { color: var(--fg-2); font-size: 12px; margin: 4px 0 16px; min-height: 36px; }
 .progress { height: 4px; border-radius: 99px; background: var(--track); overflow: hidden; margin: 4px 0 10px; }
 .progress i { display: block; height: 100%; background: var(--fg); border-radius: 99px; transition: width .6s; }
+/* Speed tab */
+.sp-run { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-bottom: 18px; }
+.sp-run p { margin-bottom: 0; min-height: 0; }
+.sp-run .btn { flex: none; }
+.sp-row { display: grid; grid-template-columns: 130px 1fr 92px; align-items: center; gap: 12px; font-size: 12.5px; margin-bottom: 12px; }
+.sp-row .sp-k { color: var(--fg-2); }
+.sp-row .sp-v { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.sp-row .vb { height: 6px; border-radius: 99px; background: var(--track); overflow: hidden; }
+.sp-row .vb i { display: block; height: 100%; border-radius: 99px; background: var(--fg); transition: width .8s; }
+.progress.indet { margin: -6px 0 18px; }
+.progress.indet i { width: 30%; animation: indet 1.2s ease-in-out infinite; }
+@keyframes indet { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+.panel h4 .seg { text-transform: none; letter-spacing: 0; }
 .live-test { padding: 18px; border-radius: var(--radius); border: 1px solid var(--fg); margin-bottom: 18px; }
 .live-test .lt-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
 .live-test .pct { font: 600 28px/1 var(--font-d); letter-spacing: -.03em; font-variant-numeric: tabular-nums; }

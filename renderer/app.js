@@ -3,11 +3,12 @@
 const $ = (s, r = document) => r.querySelector(s);
 
 let S = { drives: [], scanning: true, env: null, lastScan: null, error: null };
-let settings = { unit: 'C', tempWarn: 50, view: 'auto', density: 'comfortable' };
+let settings = { unit: 'C', tempWarn: 50, view: 'auto', density: 'comfortable', muted: [], historyDays: 1 };
 let openId = null;
 let tab = 'overview';
 let histCache = {};
 const tests = {}; // id -> {running, remaining, text}
+const benching = {}; // id -> true while a speed test runs
 const testTimers = {};
 
 if (api.platform === 'darwin') document.body.classList.add('mac');
@@ -43,6 +44,9 @@ function ago(t) {
   if (s < 3600) return `${Math.floor(s / 60)} min ago`;
   return new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
+const isMuted = (d) => !!d.serial && (settings.muted || []).includes(d.serial);
+const speedOf = (d) => (d.serial && S.bench && S.bench[d.serial]) || null;
+const mbps = (v) => (v == null ? '–' : `${Number(v).toLocaleString()} MB/s`);
 function tempClass(c) { return c == null ? '' : c >= 55 ? 'vhot' : c >= (settings.tempWarn || 50) ? 'hot' : ''; }
 function toast(msg, err = false) {
   const el = document.createElement('div');
@@ -130,6 +134,7 @@ function card(d, i) {
   const tags = [
     d.isUsb ? '<span class="tag usb">USB</span>' : `<span class="tag">${esc(d.bus || d.protocol || '')}</span>`,
     d.asleep ? '<span class="tag">Asleep</span>' : '',
+    isMuted(d) ? `<span class="tag muted" title="Alerts muted">${ICONS.bellOff}</span>` : '',
     tests[d.id] && tests[d.id].running ? '<span class="tag live">Testing</span>' : '',
   ].join('');
   return `<article class="card ${lvl}${d.asleep ? ' asleep' : ''}" data-id="${esc(d.id)}" style="animation-delay:${i * 50}ms">
@@ -144,6 +149,7 @@ function card(d, i) {
         <div class="kpi"><div class="k">${sectors.k}</div><div class="v ${sectors.cls}">${sectors.v}</div></div>
       </div></div>
     ${d.volumes && d.volumes.length ? `<div class="vols">${volumesHtml(d)}</div>` : ''}
+    ${speedOf(d) ? `<div class="speed">${ICONS.gauge}<span>Read <b>${mbps(speedOf(d).read)}</b></span><span>Write <b>${mbps(speedOf(d).write)}</b></span></div>` : ''}
     <div class="c-foot"><div class="status"><span class="dot"></span><b>${esc(d.asleep ? 'Sleeping' : h.label)}</b><span>${esc(d.asleep ? 'Spun down to save power — last known data shown' : h.issues[0] || 'No problems detected')}</span></div>
       <div class="more">Details ${ICONS.chevron}</div></div>
   </article>`;
@@ -166,7 +172,7 @@ function row(d, i) {
     <div class="r-score" title="Health score"><span class="dot"></span><b>${d.asleep || h.score == null ? '–' : h.score}</b></div>
     <div class="r-ico">${driveIcon(d)}</div>
     <div class="r-name"><h3 title="${esc(d.model)}">${esc(d.model)}</h3>
-      <p>${bytes(d.capacity)} · ${esc(d.kind || '')}${d.isUsb ? ' · USB' : (d.bus || d.protocol) && (d.bus || d.protocol) !== d.kind ? ` · ${esc(d.bus || d.protocol)}` : ''}${vols.length ? ` · ${vols.map((v) => `${esc(v.letter)}:`).join(' ')}` : ''}</p></div>
+      <p>${bytes(d.capacity)} · ${esc(d.kind || '')}${d.isUsb ? ' · USB' : (d.bus || d.protocol) && (d.bus || d.protocol) !== d.kind ? ` · ${esc(d.bus || d.protocol)}` : ''}${vols.length ? ` · ${vols.map((v) => `${esc(v.letter)}:`).join(' ')}` : ''}${speedOf(d) ? ` · R ${nf(speedOf(d).read)} / W ${nf(speedOf(d).write)} MB/s` : ''}${isMuted(d) ? ' · Alerts muted' : ''}</p></div>
     <div class="r-kpi"><span>Temp</span><b class="${tempClass(d.temp)}">${temp(d.temp)}</b></div>
     <div class="r-kpi"><span>${wear.k}</span><b class="${wear.cls}">${wear.v}</b></div>
     <div class="r-vol">${size ? `<div class="vb"><i class="${used > 0.9 ? 'full' : ''}" style="width:${Math.round(used * 100)}%"></i></div><span>${bytes(free)} free</span>` : '<span>No volume</span>'}</div>
@@ -202,11 +208,28 @@ function openDrawer(id) {
 }
 function closeDrawer() { openId = null; $('#drawer').classList.remove('on'); $('#scrim').classList.remove('on'); }
 
+// Average into at most `max` buckets so a 30-day range stays a light SVG.
+function downsample(pts, max = 360) {
+  if (pts.length <= max) return pts;
+  const t0 = pts[0].t; const span = pts[pts.length - 1].t - t0 || 1;
+  const b = Array.from({ length: max }, () => ({ n: 0, t: 0, temp: 0 }));
+  for (const p of pts) { const k = Math.min(max - 1, Math.floor(((p.t - t0) / span) * max)); b[k].n++; b[k].t += p.t; b[k].temp += p.temp; }
+  return b.filter((x) => x.n).map((x) => ({ t: x.t / x.n, temp: Math.round((x.temp / x.n) * 10) / 10 }));
+}
+const RANGES = [[1, '24 h'], [7, '7 days'], [30, '30 days']];
+function rangeSeg() {
+  const days = settings.historyDays || 1;
+  return `<div class="seg small" role="group" aria-label="History range">${RANGES.map(([v, l]) => `<button data-range="${v}" class="${v === days ? 'on' : ''}" aria-pressed="${v === days}">${l}</button>`).join('')}</div>`;
+}
 function tempChart(points) {
-  const pts = (points || []).filter((p) => p.temp != null).slice(-288);
-  if (pts.length < 2) return '<p class="muted">Temperature history builds up as DockWatch runs. Check back after a few scans.</p>';
+  const days = settings.historyDays || 1;
+  const from = Date.now() - days * 86400000;
+  const raw = (points || []).filter((p) => p.temp != null && p.t >= from);
+  const pts = downsample(raw);
+  if (pts.length < 2) return `<p class="muted">${(points || []).length > 1 ? 'No readings in this range yet.' : 'Temperature history builds up as DockWatch runs. Check back after a few scans.'}</p>`;
   const W = 560; const H = 170; const pl = 30; const pr = 8; const pt = 10; const pb = 22;
   const ts = pts.map((p) => p.temp);
+  const rt = raw.map((p) => p.temp); // real readings for min / max / now
   let lo = Math.min(...ts) - 2; let hi = Math.max(...ts, settings.tempWarn) + 2;
   if (hi - lo < 10) { lo -= 3; hi += 3; }
   const t0 = pts[0].t; const t1 = pts[pts.length - 1].t;
@@ -215,14 +238,14 @@ function tempChart(points) {
   const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(p.temp).toFixed(1)}`).join('');
   const area = `${line}L${x(t1).toFixed(1)},${H - pb}L${x(t0).toFixed(1)},${H - pb}Z`;
   const ticks = [lo, (lo + hi) / 2, hi].map((v) => Math.round(v));
-  const fmtT = (t) => new Date(t).toLocaleString([], t1 - t0 > 86400000 ? { month: 'short', day: 'numeric' } : { hour: '2-digit', minute: '2-digit' });
+  const fmtT = (t) => new Date(t).toLocaleString([], t1 - t0 > 86400000 * 1.5 ? { month: 'short', day: 'numeric' } : { hour: '2-digit', minute: '2-digit' });
   const wy = y(settings.tempWarn);
   return `<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
         ${ticks.map((v) => `<line class="gridl" x1="${pl}" x2="${W - pr}" y1="${y(v)}" y2="${y(v)}"/><text x="2" y="${y(v) + 3}">${temp(v, false)}°</text>`).join('')}
     ${wy > pt && wy < H - pb ? `<line class="warnl" x1="${pl}" x2="${W - pr}" y1="${wy}" y2="${wy}"/>` : ''}
     <path class="area" d="${area}"/><path class="ln" d="${line}" fill="none" stroke-width="1.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
     <text x="${pl}" y="${H - 5}">${fmtT(t0)}</text><text x="${W - pr}" y="${H - 5}" text-anchor="end">${fmtT(t1)}</text></svg>
-    <div class="chart-meta"><span>Min <b>${temp(Math.min(...ts))}</b></span><span>Max <b>${temp(Math.max(...ts))}</b></span><span>Now <b>${temp(ts[ts.length - 1])}</b></span><span>${pts.length} samples</span></div>`;
+    <div class="chart-meta"><span>Min <b>${temp(Math.min(...rt))}</b></span><span>Max <b>${temp(Math.max(...rt))}</b></span><span>Now <b>${temp(rt[rt.length - 1])}</b></span><span>${raw.length} samples</span></div>`;
 }
 
 function overviewTab(d) {
@@ -247,7 +270,7 @@ function overviewTab(d) {
     ...(written && d.kind === 'SSD' ? [['Total written', bytes(written.raw * 512)]] : []),
   ].filter((r) => r[1]);
   return `<div class="panel"><h4>Assessment <span class="score" style="${h.level === 'bad' ? 'color:var(--danger)' : ''}">${h.score ?? '–'} / 100 · ${esc(h.label)}</span></h4><div class="issues">${issues}</div></div>
-    <div class="panel"><h4>Temperature history</h4>${tempChart(histCache[d.serial])}</div>${nv}
+    <div class="panel"><h4>Temperature history ${rangeSeg()}</h4>${tempChart(histCache[d.serial])}</div>${nv}
     <div class="panel"><h4>Drive info</h4><dl class="kv">${rows.map(([k, v, c]) => `<dt>${k}</dt><dd class="${c || ''}">${esc(v)}</dd>`).join('')}</dl></div>
     ${d.volumes && d.volumes.length ? `<div class="panel"><h4>Volumes</h4><div class="vols">${volumesHtml(d)}</div></div>` : ''}`;
 }
@@ -290,6 +313,59 @@ function testTab(d) {
     <p class="muted tiny">Tests run inside the drive's own firmware. Some USB bridges cancel long tests when the dock sleeps — disable sleep in Windows power settings during a full scan.</p>`;
 }
 
+function speedTab(d) {
+  const sp = speedOf(d);
+  const vol = (d.volumes || []).filter((v) => v.letter).sort((a, b) => (b.free || 0) - (a.free || 0))[0];
+  const running = benching[d.id];
+  const testing = tests[d.id] && tests[d.id].running;
+  const top = sp ? Math.max(sp.read, sp.write) : 1;
+  const bar = (k, v) => `<div class="sp-row"><div class="sp-k">${k}</div><div class="vb"><i style="width:${Math.max(2, Math.round((v / top) * 100))}%"></i></div><div class="sp-v">${mbps(v)}</div></div>`;
+  const result = sp
+    ? `<div class="panel"><h4>Last result <span class="score">${esc(sp.letter)}: · ${new Date(sp.t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span></h4>
+        ${bar('Sequential read', sp.read)}${bar('Sequential write', sp.write)}
+        <p class="muted tiny">${esc(speedHint(d, sp))}</p></div>`
+    : '<div class="panel"><h4>Last result</h4><p class="muted">No speed test yet for this drive.</p></div>';
+  const why = !vol ? 'Needs a volume with a drive letter.' : d.asleep ? 'Wake the drive first.' : testing ? 'Wait for the self-test to finish.' : '';
+  return `<div class="test-card sp-run"><div><b>Sequential speed test</b><p>Writes a 512 MB temporary file to ${vol ? `${esc(vol.letter)}:` : 'the drive'}, reads it back with Windows caching off, then deletes it. Your files are not touched. Takes 5–30 seconds.</p>
+      ${why ? `<p class="tiny muted">${why}</p>` : ''}</div>
+      <button class="btn primary" data-act="bench" ${running || why ? 'disabled' : ''}>${ICONS.gauge}${running ? 'Testing…' : 'Run speed test'}</button></div>
+    ${running ? '<div class="progress indet"><i></i></div>' : ''}${result}`;
+}
+function speedHint(d, sp) {
+  // USB 2 caps reads near 40 MB/s; writes are slower anyway with caching off, so judge by reads.
+  if (d.isUsb && sp.read < 45) return 'Reads under 45 MB/s usually mean the dock is on a USB 2 port or cable. Try a blue USB 3 port.';
+  if (d.kind === 'HDD') return /2.5/.test(d.formFactor || '')
+    ? 'Typical for a 2.5-inch hard drive: 80–130 MB/s read. Writes are lower here because caching is off.'
+    : 'Typical for a 3.5-inch hard drive: 150–250 MB/s read, fastest at the start of the disk.';
+  if (d.isUsb) return 'USB 3.0 docks top out around 400–450 MB/s, so a SATA SSD is limited by the dock, not the drive.';
+  return 'Sequential speed of the volume with the most free space.';
+}
+
+function csvFor(d, hist) {
+  const q = (v) => { const s = v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v); return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const line = (...a) => a.map(q).join(',');
+  const h = d.health || {};
+  const sp = speedOf(d);
+  const out = [line('DockWatch export', new Date().toISOString()), '', line('Field', 'Value'),
+    ...[['Model', d.model], ['Model family', d.family], ['Serial', d.serial], ['Firmware', d.firmware], ['Capacity (bytes)', d.capacity],
+      ['Type', d.kind], ['Rotation (rpm)', d.rotation || ''], ['Connection', d.isUsb ? 'USB dock' : d.bus || d.protocol], ['Device', `${d.device} [${d.type}]`],
+      ['SMART overall', d.smartPassed === false ? 'FAILED' : d.smartPassed ? 'PASSED' : 'Unknown'], ['Health score', h.score], ['Health', h.label], ['Issues', (h.issues || []).join('; ')],
+      ['Temperature (C)', d.temp], ['Power-on hours', d.powerOnHours], ['Power cycles', d.powerCycles], ['Reallocated sectors', d.realloc], ['Pending sectors', d.pending],
+      ['Uncorrectable', d.uncorrectable], ['CRC errors', d.crc], ...(sp ? [['Read speed (MB/s)', sp.read], ['Write speed (MB/s)', sp.write]] : [])].map((r) => line(...r))];
+  if (d.attrs && d.attrs.length) out.push('', line('ID', 'Attribute', 'Value', 'Worst', 'Threshold', 'Raw', 'Raw string', 'Pre-fail', 'Failed'),
+    ...d.attrs.map((a) => line(a.id, a.name, a.value, a.worst, a.thresh, a.raw, a.rawStr, a.prefail ? 'yes' : '', a.failed || '')));
+  if (d.nvme) out.push('', line('NVMe field', 'Value'), ...Object.entries(d.nvme).map(([k, v]) => line(k, v)));
+  if (d.selfTest && d.selfTest.log && d.selfTest.log.length) out.push('', line('Self-test', 'Result', 'At hour'), ...d.selfTest.log.map((e) => line(e.type, e.result, e.hours)));
+  if (hist && hist.length) out.push('', line('Time', 'Temperature (C)', 'Health score', 'Reallocated', 'Pending'),
+    ...hist.map((p) => line(new Date(p.t).toISOString(), p.temp, p.score, p.realloc, p.pending)));
+  return `\ufeff${out.join('\r\n')}\r\n`;
+}
+async function exportCsv(d) {
+  const hist = d.serial ? (histCache[d.serial] = await api.history(d.serial)) : [];
+  const name = `DockWatch ${d.model} ${d.serial || ''} ${new Date().toISOString().slice(0, 10)}.csv`.replace(/[^A-Za-z0-9_. -]/g, '_').replace(/\s+/g, ' ');
+  return api.saveFile(name, csvFor(d, hist));
+}
+
 function renderDrawer(reset = false) {
   if (!openId) return;
   const d = S.drives.find((x) => x.id === openId);
@@ -305,11 +381,13 @@ function renderDrawer(reset = false) {
         ${letters.map((l) => `<button class="btn" data-open="${l}">${ICONS.folder}Open ${l}:</button>`).join('')}
         ${d.kind !== 'NVMe' ? `<button class="btn" data-act="sleep" ${d.asleep ? 'disabled' : ''}>${ICONS.moon}Spin down</button>` : ''}
         ${d.isUsb ? `<button class="btn" data-act="eject">${ICONS.eject}Safely eject</button>` : ''}
+        <button class="btn" data-act="csv" title="Save SMART data and history as CSV">${ICONS.download}Export CSV</button>
+        ${d.serial ? `<button class="btn" data-act="mute" aria-pressed="${isMuted(d)}" title="${isMuted(d) ? 'Alerts for this drive are off' : 'Stop notifications for this drive'}">${isMuted(d) ? `${ICONS.bellOff}Alerts muted` : `${ICONS.bell}Mute alerts`}</button>` : ''}
         ${d.asleep ? `<button class="btn primary" data-act="wake">Wake & read</button>` : ''}
       </div>
-      <div class="tabs">${['overview', 'smart', 'tests'].map((t) => `<button data-tab="${t}" class="${tab === t ? 'on' : ''}">${{ overview: 'Overview', smart: `SMART attributes${d.attrs.length ? ` (${d.attrs.length})` : ''}`, tests: 'Self-tests' }[t]}</button>`).join('')}</div>
+      <div class="tabs">${['overview', 'smart', 'tests', 'speed'].map((t) => `<button data-tab="${t}" class="${tab === t ? 'on' : ''}">${{ overview: 'Overview', smart: `SMART attributes${d.attrs.length ? ` (${d.attrs.length})` : ''}`, tests: 'Self-tests', speed: 'Speed' }[t]}</button>`).join('')}</div>
     </div>
-    <div class="drawer-body">${tab === 'overview' ? overviewTab(d) : tab === 'smart' ? smartTab(d) : testTab(d)}</div>`;
+    <div class="drawer-body">${{ overview: overviewTab, smart: smartTab, tests: testTab, speed: speedTab }[tab](d)}</div>`;
   el.style.setProperty('--lvl', `var(--${d.asleep ? 'unknown' : d.health.level})`);
   $('.drawer-body', el).scrollTop = scroll;
 }
@@ -356,6 +434,7 @@ document.addEventListener('click', async (e) => {
   if (t.dataset.open) { const r = await api.openVolume(t.dataset.open); if (!r.ok) toast(r.message || 'Could not open drive', true); return; }
   if (t.dataset.theme) { settings = await api.setSettings({ theme: t.dataset.theme }); return syncSettings(); }
   if (t.dataset.density) return setDensity(t.dataset.density);
+  if (t.dataset.range) { settings = await api.setSettings({ historyDays: Number(t.dataset.range) }); return renderDrawer(); }
   if (t.dataset.unit) { settings = await api.setSettings({ unit: t.dataset.unit }); syncSettings(); return render(); }
   if (t.dataset.close != null) return $('#settingsModal').classList.remove('on');
   const act = t.dataset.act;
@@ -375,6 +454,19 @@ document.addEventListener('click', async (e) => {
       const r = await run(api.selfTest(d.id, act === 'test-long' ? 'long' : 'short'));
       if (r && r.ok) { tests[d.id] = { running: true, remaining: 90, text: 'Starting…' }; renderDrawer(); setTimeout(() => pollTest(d.id), 3000); }
       return;
+    }
+    case 'csv': return run(exportCsv(d));
+    case 'mute': {
+      const set = new Set(settings.muted || []);
+      if (set.has(d.serial)) set.delete(d.serial); else set.add(d.serial);
+      settings = await api.setSettings({ muted: [...set] });
+      toast(set.has(d.serial) ? `Alerts muted for ${d.model}` : `Alerts on for ${d.model}`);
+      return render();
+    }
+    case 'bench': {
+      benching[d.id] = true; renderDrawer();
+      try { await run(api.benchmark(d.id)); } finally { delete benching[d.id]; }
+      S = await api.getState(); return render();
     }
     case 'abort': await run(api.abortTest(d.id)); tests[d.id] = { running: false }; return renderDrawer();
     default:
@@ -412,7 +504,7 @@ function syncSettings() {
   document.querySelectorAll('#sTheme button').forEach((b) => b.classList.toggle('on', b.dataset.theme === (settings.theme || 'system')));
   document.querySelectorAll('#sUnit button').forEach((b) => b.classList.toggle('on', b.dataset.unit === settings.unit));
   const env = S.env || {};
-  $('#aboutLine').textContent = `DockWatch 1.0 · smartctl ${env.version || 'not found'}${env.smartctl && !env.demo ? ` (${env.smartctl})` : ''} · free & open source`;
+  $('#aboutLine').textContent = `DockWatch 1.1 · smartctl ${env.version || 'not found'}${env.smartctl && !env.demo ? ` (${env.smartctl})` : ''} · free & open source`;
 }
 const bindSetting = (sel, key, conv) => $(sel).addEventListener('change', async (e) => {
   settings = await api.setSettings({ [key]: conv(e.target) });

@@ -63,7 +63,7 @@ async function environment(force = false) {
   const smartctl = await findSmartctl();
   let version = null;
   if (smartctl) {
-    const v = parseJson((await run(smartctl, ['--version', '-j'], 15000)).stdout);
+    const v = parseJson((await run(smartctl, ['-j', '--version'], 15000)).stdout);
     version = v && v.smartctl && v.smartctl.version ? v.smartctl.version.join('.') : null;
   }
   ENV = { demo: false, smartctl, version, admin: await isAdmin(), platform: process.platform };
@@ -360,4 +360,14 @@ async function eject(letters) {
 
 demo.assessDemo = assess;
 
-module.exports = { environment, collect, quickScanSignature, startSelfTest, selfTestStatus, abortSelfTest, standby, eject, run, DEMO, IS_WIN };
+// Speed test. Real measurements need unbuffered, sector-aligned I/O, which Node can't do reliably,
+// so outside demo mode this lives in the Rust build only (src-tauri/src/smart.rs: benchmark).
+async function benchmark(letter, free, kind) {
+  if (!/^[A-Z]$/.test(letter || '')) return { ok: false, message: 'This drive has no mounted volume' };
+  if (!DEMO) return { ok: false, message: 'The speed test is available in the Tauri build (npm run tauri:dev)' };
+  await new Promise((r) => setTimeout(r, 2200));
+  const [read, write] = kind === 'NVMe' ? [3480, 3110] : kind === 'SSD' ? [418, 392] : [186, 179];
+  return { ok: true, message: `Speed test done: read ${read} MB/s, write ${write} MB/s`, read, write, letter, size: 512 * 1048576, t: Date.now() };
+}
+
+module.exports = { environment, collect, quickScanSignature, startSelfTest, selfTestStatus, abortSelfTest, standby, eject, benchmark, run, DEMO, IS_WIN };

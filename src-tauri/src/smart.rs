@@ -133,7 +133,7 @@ pub fn detect_env(demo: bool, resource_dir: Option<&Path>) -> Env {
     }
     let smartctl = find_smartctl(resource_dir);
     let version = smartctl.as_ref().and_then(|p| {
-        let v = parse(&run(p, &["--version", "-j"], 15).1);
+        let v = parse(&run(p, &["-j", "--version"], 15).1);
         v["smartctl"]["version"].as_array().map(|a| a.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("."))
     });
     Env { demo, smartctl, version, admin: is_admin() }
@@ -637,6 +637,89 @@ pub fn eject(env: &Env, letters: &[String]) -> Value {
     ))
 }
 
+// ---------------- speed benchmark ----------------
+
+const BENCH_CHUNK: usize = 4 << 20; // 4 MiB per request
+const BENCH_TOTAL: usize = 512 << 20; // 512 MiB temp file
+
+/// Sequential read/write speed through a temporary file on a mounted volume.
+/// Never touches the raw device and never overwrites user data: it creates one file, reads it back, deletes it.
+pub fn benchmark(env: &Env, letter: &str, free: f64, kind: &str) -> Value {
+    if letter.len() != 1 || !letter.chars().all(|c| c.is_ascii_uppercase()) {
+        return fail("This drive has no mounted volume");
+    }
+    if env.demo {
+        std::thread::sleep(Duration::from_millis(2200));
+        let (r, w) = match kind {
+            "NVMe" => (3480.0, 3110.0),
+            "SSD" => (418.0, 392.0),
+            _ => (186.0, 179.0),
+        };
+        return bench_result(letter, r, w);
+    }
+    if free < (BENCH_TOTAL * 2) as f64 {
+        return fail(format!("The speed test needs 1 GB free on {letter}:"));
+    }
+    let path = PathBuf::from(format!("{letter}:\\DockWatch-speedtest.tmp"));
+    let res = bench_file(&path);
+    let _ = std::fs::remove_file(&path);
+    match res {
+        Ok((r, w)) => bench_result(letter, r, w),
+        Err(e) => fail(format!("Speed test failed on {letter}: ({e})")),
+    }
+}
+
+fn bench_result(letter: &str, read: f64, write: f64) -> Value {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    json!({ "ok": true, "message": format!("Speed test done: read {read:.0} MB/s, write {write:.0} MB/s"),
+            "read": read.round(), "write": write.round(), "letter": letter, "size": BENCH_TOTAL, "t": t })
+}
+
+/// Unbuffered + write-through so Windows' file cache can't inflate the numbers. Returns (read, write) in MB/s.
+#[cfg(windows)]
+fn bench_file(path: &Path) -> std::io::Result<(f64, f64)> {
+    use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
+    const NO_BUFFERING: u32 = 0x2000_0000;
+    const WRITE_THROUGH: u32 = 0x8000_0000;
+    // Unbuffered I/O needs a sector-aligned buffer: over-allocate and start at a 4 KiB boundary.
+    let mut raw = vec![0u8; BENCH_CHUNK + 4096];
+    let off = raw.as_ptr().align_offset(4096);
+    let buf = &mut raw[off..off + BENCH_CHUNK];
+    let mut x: u64 = 0x9E37_79B9_7F4A_7C15; // incompressible data, in case the bridge or SSD compresses
+    for b in buf.chunks_mut(8) {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        b.copy_from_slice(&x.to_le_bytes()[..b.len()]);
+    }
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).custom_flags(NO_BUFFERING | WRITE_THROUGH).open(path)?;
+    let t = Instant::now();
+    for _ in 0..BENCH_TOTAL / BENCH_CHUNK {
+        f.write_all(buf)?;
+    }
+    f.sync_all()?;
+    let write = BENCH_TOTAL as f64 / t.elapsed().as_secs_f64() / 1e6;
+    drop(f);
+    let mut f = std::fs::OpenOptions::new().read(true).custom_flags(NO_BUFFERING).open(path)?;
+    let t = Instant::now();
+    let mut n = 0;
+    while n < BENCH_TOTAL {
+        let k = f.read(buf)?;
+        if k == 0 {
+            break;
+        }
+        n += k;
+    }
+    let read = n as f64 / t.elapsed().as_secs_f64() / 1e6;
+    Ok((read, write))
+}
+
+#[cfg(not(windows))]
+fn bench_file(_path: &Path) -> std::io::Result<(f64, f64)> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Windows only"))
+}
+
 // ---------------- demo data ----------------
 
 pub mod demo {
@@ -680,5 +763,25 @@ pub mod demo {
     pub fn abort_test(id: &str) -> Value {
         tests().lock().unwrap().remove(id);
         ok("Self-test aborted (demo)")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Writes and deletes a 512 MB temp file, so it only runs on request: cargo test --release -- --ignored
+    /// Set DOCKWATCH_BENCH_DIR (e.g. E:\) to measure a dock drive instead of the temp folder.
+    #[test]
+    #[ignore]
+    #[cfg(windows)]
+    fn bench_temp_file() {
+        let dir = std::env::var_os("DOCKWATCH_BENCH_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let path = dir.join("DockWatch-speedtest.tmp");
+        let (r, w) = bench_file(&path).expect("benchmark");
+        let _ = std::fs::remove_file(&path);
+        println!("read {r:.0} MB/s, write {w:.0} MB/s");
+        assert!(r > 1.0 && w > 1.0);
+        assert!(!path.exists());
     }
 }

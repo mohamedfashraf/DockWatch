@@ -34,6 +34,8 @@ struct Core {
     state: Mutex<Value>,
     settings: Mutex<Value>,
     history: Mutex<Value>,
+    bench_file: PathBuf,
+    benching: AtomicBool,
     memo: Mutex<HashMap<String, Memo>>,
     prev_serials: Mutex<Option<HashSet<String>>>,
     scanning: AtomicBool,
@@ -48,7 +50,8 @@ fn now_ms() -> u64 {
 
 fn defaults() -> Value {
     json!({ "pollMinutes": 5, "tempWarn": 50, "notify": true, "noWake": true, "minimizeToTray": true,
-            "launchAtLogin": false, "unit": "C", "view": "auto", "theme": "system", "density": "comfortable" })
+            "launchAtLogin": false, "unit": "C", "view": "auto", "theme": "system", "density": "comfortable",
+            "muted": [], "historyDays": 1 })
 }
 
 fn load_json(path: &PathBuf, def: Value) -> Value {
@@ -225,8 +228,11 @@ fn record_history(c: &Core, drives: &[Value]) {
             continue;
         }
         arr.push(json!({ "t": now, "temp": d["temp"], "score": d["health"]["score"], "realloc": d["realloc"], "pending": d["pending"] }));
-        if arr.len() > 2000 {
-            let cut = arr.len() - 2000;
+        // Keep 30 days (the longest chart range), capped so the file stays small.
+        let keep_from = now.saturating_sub(30 * 86_400_000);
+        arr.retain(|p| p["t"].as_u64().is_some_and(|t| t >= keep_from));
+        if arr.len() > 10_000 {
+            let cut = arr.len() - 10_000;
             arr.drain(0..cut);
         }
     }
@@ -236,6 +242,12 @@ fn record_history(c: &Core, drives: &[Value]) {
 fn check_alerts(app: &AppHandle, c: &Core, drives: &[Value]) {
     let live: Vec<&Value> = drives.iter().filter(|d| d["serial"].as_str().is_some_and(|s| !s.is_empty())).collect();
     let serials: HashSet<String> = live.iter().map(|d| d["serial"].as_str().unwrap().to_string()).collect();
+    let muted: HashSet<String> = c.setting("muted").as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default();
+    let say = |serial: &str, title: &str, body: &str| {
+        if !muted.contains(serial) {
+            notify(app, title, body);
+        }
+    };
     let mut memo = c.memo.lock().unwrap();
     {
         let mut prev = c.prev_serials.lock().unwrap();
@@ -245,12 +257,12 @@ fn check_alerts(app: &AppHandle, c: &Core, drives: &[Value]) {
                 if !p.contains(s) && d["isUsb"] == json!(true) {
                     let cap = d["capacity"].as_f64().unwrap_or(0.0);
                     let cap = if cap >= 1e12 { format!("{:.1} TB", cap / 1e12) } else { format!("{} GB", (cap / 1e9).round()) };
-                    notify(app, "Drive connected", &format!("{} ({cap}) — health {}%", d["model"].as_str().unwrap_or("Drive"), d["health"]["score"]));
+                    say(s, "Drive connected", &format!("{} ({cap}) — health {}%", d["model"].as_str().unwrap_or("Drive"), d["health"]["score"]));
                 }
             }
             for s in p.difference(&serials) {
                 let name = memo.get(s).map(|m| m.model.clone()).unwrap_or_else(|| "A drive".into());
-                notify(app, "Drive removed", &format!("{name} was disconnected"));
+                say(s, "Drive removed", &format!("{name} was disconnected"));
             }
         }
         *prev = Some(serials);
@@ -262,26 +274,27 @@ fn check_alerts(app: &AppHandle, c: &Core, drives: &[Value]) {
             continue;
         }
         let model = d["model"].as_str().unwrap_or("Drive").to_string();
-        let m = memo.entry(d["serial"].as_str().unwrap().to_string()).or_insert_with(|| Memo { first: true, ..Default::default() });
+        let serial = d["serial"].as_str().unwrap();
+        let m = memo.entry(serial.to_string()).or_insert_with(|| Memo { first: true, ..Default::default() });
         let level = d["health"]["level"].as_str().unwrap_or("").to_string();
         let realloc = d["realloc"].as_f64().unwrap_or(0.0);
         let pending = d["pending"].as_f64().unwrap_or(0.0);
         if !m.first {
             if level == "bad" && m.level != "bad" {
                 let why = d["health"]["issues"][0].as_str().unwrap_or("health dropped");
-                notify(app, "Drive at risk", &format!("{model}: {why}. Back up your data."));
+                say(serial, "Drive at risk", &format!("{model}: {why}. Back up your data."));
             }
             if realloc > m.realloc {
-                notify(app, "Reallocated sectors increased", &format!("{model}: {} → {}", m.realloc, realloc));
+                say(serial, "Reallocated sectors increased", &format!("{model}: {} → {}", m.realloc, realloc));
             }
             if pending > m.pending {
-                notify(app, "Pending sectors detected", &format!("{model}: {pending} unstable sectors"));
+                say(serial, "Pending sectors detected", &format!("{model}: {pending} unstable sectors"));
             }
         }
         if let Some(t) = d["temp"].as_f64() {
             if t >= warn && now - m.temp_at > 30 * 60_000 {
                 m.temp_at = now;
-                notify(app, "Drive temperature high", &format!("{model} is at {t}°C (limit {warn}°C). Improve airflow around the dock."));
+                say(serial, "Drive temperature high", &format!("{model} is at {t}°C (limit {warn}°C). Improve airflow around the dock."));
             }
         }
         m.first = false;
@@ -463,6 +476,54 @@ fn drive_open(letter: String) -> Value {
 }
 
 #[tauri::command]
+async fn drive_bench(app: AppHandle, id: String) -> Value {
+    let c = core(&app);
+    let Some(d) = find_drive(&c, &id) else { return json!({ "ok": false, "message": "Drive not found" }) };
+    if d["asleep"] == json!(true) {
+        return json!({ "ok": false, "message": "Wake the drive first" });
+    }
+    // The volume with the most free space; the test needs room for its temp file.
+    let vol = d["volumes"].as_array().and_then(|v| {
+        v.iter().filter(|x| x["letter"].is_string()).max_by(|a, b| a["free"].as_f64().unwrap_or(0.0).total_cmp(&b["free"].as_f64().unwrap_or(0.0))).cloned()
+    });
+    let Some(vol) = vol else { return json!({ "ok": false, "message": "The speed test needs a volume with a drive letter" }) };
+    if c.benching.swap(true, Ordering::SeqCst) {
+        return json!({ "ok": false, "message": "A speed test is already running" });
+    }
+    let env = c.env(false);
+    let letter = vol["letter"].as_str().unwrap_or("").to_string();
+    let free = vol["free"].as_f64().unwrap_or(0.0);
+    let kind = d["kind"].as_str().unwrap_or("").to_string();
+    let r = tauri::async_runtime::spawn_blocking(move || smart::benchmark(&env, &letter, free, &kind)).await.unwrap_or(Value::Null);
+    c.benching.store(false, Ordering::SeqCst);
+    if r["ok"] == json!(true) {
+        if let Some(serial) = d["serial"].as_str().filter(|s| !s.is_empty()) {
+            let mut st = c.state.lock().unwrap();
+            st["bench"][serial] = r.clone();
+            save_json(c.bench_file.clone(), &st["bench"]);
+        }
+        push(&app);
+    }
+    r
+}
+
+/// Saves an export (CSV) to the Downloads folder and shows it in Explorer.
+#[tauri::command]
+fn app_save_file(app: AppHandle, name: String, content: String) -> Value {
+    let safe: String = name.chars().map(|ch| if ch.is_ascii_alphanumeric() || "-_. ".contains(ch) { ch } else { '_' }).take(120).collect();
+    if !safe.to_ascii_lowercase().ends_with(".csv") || safe.starts_with('.') {
+        return json!({ "ok": false, "message": "Only CSV exports are allowed" });
+    }
+    let Ok(dir) = app.path().download_dir() else { return json!({ "ok": false, "message": "Cannot find the Downloads folder" }) };
+    let path = dir.join(&safe);
+    if let Err(e) = std::fs::write(&path, content) {
+        return json!({ "ok": false, "message": format!("Could not save: {e}") });
+    }
+    let _ = std::process::Command::new("explorer.exe").arg(format!("/select,{}", path.display())).spawn();
+    json!({ "ok": true, "message": format!("Saved to Downloads\\{safe}") })
+}
+
+#[tauri::command]
 fn history_get(c: CoreState, serial: String) -> Value {
     let h = c.history.lock().unwrap();
     if h[&serial].is_array() { h[&serial].clone() } else { json!([]) }
@@ -605,15 +666,19 @@ fn main() {
             let settings = load_json(&dir.join("settings.json"), defaults());
             let history_file = dir.join(if demo { "history-demo.json" } else { "history.json" });
             let history = load_json(&history_file, json!({}));
+            let bench_file = dir.join(if demo { "bench-demo.json" } else { "bench.json" });
+            let bench = load_json(&bench_file, json!({}));
             app.manage(Arc::new(Core {
                 demo,
                 resource_dir: app.path().resource_dir().ok(),
                 dir,
                 history_file,
                 env: Mutex::new(None),
-                state: Mutex::new(json!({ "drives": [], "lastScan": null, "scanning": true, "error": null, "env": null })),
+                state: Mutex::new(json!({ "drives": [], "lastScan": null, "scanning": true, "error": null, "env": null, "bench": bench })),
                 settings: Mutex::new(settings),
                 history: Mutex::new(history),
+                bench_file,
+                benching: AtomicBool::new(false),
                 memo: Mutex::new(HashMap::new()),
                 prev_serials: Mutex::new(None),
                 scanning: AtomicBool::new(false),
@@ -643,7 +708,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             state_get, scan_now, drive_selftest, drive_teststatus, drive_aborttest, drive_standby, drive_eject, drive_open,
-            history_get, settings_get, settings_set, app_recheck, app_open_url, app_install_smartctl, app_relaunch_admin,
+            drive_bench, app_save_file, history_get, settings_get, settings_set, app_recheck, app_open_url, app_install_smartctl, app_relaunch_admin,
             win_minimize, win_toggle_max, win_drag, win_close
         ])
         .build(tauri::generate_context!())
