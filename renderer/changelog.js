@@ -2,6 +2,13 @@
 // copies the entry for the tagged version into latest.json and the GitHub release.
 // Add an entry here before tagging a release.
 const CHANGELOG = [
+  { v: '1.6.0', date: '2026-12-09', items: [
+    'Eject and Safe to unplug use Windows safe removal, and say what is blocking them when Windows refuses',
+    'A drive you spin down stays asleep: background checks no longer wake it',
+    'Attributes tab explains the values that matter in plain words; the full technical table folds away',
+    'Release notes are a compact list: one line per version, click to expand',
+    'The Settings sidebar no longer shifts when you switch sections',
+  ] },
   { v: '1.5.1', date: '2026-12-09', items: [
     'The SMART tab is now called Attributes, without the count badge',
     '"Show older versions" folds away again when you leave Updates or close Settings',

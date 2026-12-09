@@ -596,10 +596,8 @@ async fn drive_standby(app: AppHandle, id: String) -> Value {
 async fn drive_eject(app: AppHandle, id: String) -> Value {
     let c = core(&app);
     let env = c.env(false);
-    let letters: Vec<String> = find_drive(&c, &id)
-        .and_then(|d| d["volumes"].as_array().map(|v| v.iter().filter_map(|x| x["letter"].as_str().map(String::from)).collect()))
-        .unwrap_or_default();
-    let r = tauri::async_runtime::spawn_blocking(move || smart::eject(&env, &letters)).await.unwrap_or(Value::Null);
+    let disks: Vec<i64> = find_drive(&c, &id).and_then(|d| d["diskNumber"].as_i64()).into_iter().collect();
+    let r = tauri::async_runtime::spawn_blocking(move || smart::eject(&env, &disks, false)).await.unwrap_or(Value::Null);
     let a = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(2500));
@@ -608,36 +606,35 @@ async fn drive_eject(app: AppHandle, id: String) -> Value {
     r
 }
 
-/// "Safe to unplug": flush and eject every dock volume (Windows parks the heads), and spin down drives
-/// that have no volume. Succeeds once no dock drive has a mounted volume any more.
+/// "Safe to unplug": ejects the dock's USB device (both bays), as Windows' "Safely Remove Hardware" does.
 #[tauri::command]
 async fn dock_eject(app: AppHandle) -> Value {
     let c = core(&app);
-    let dock: Vec<Value> = c.state.lock().unwrap()["drives"].as_array().map(|a| a.iter().filter(|d| d["isUsb"] == json!(true)).cloned().collect()).unwrap_or_default();
-    if dock.is_empty() {
+    let disks: Vec<i64> = c.state.lock().unwrap()["drives"]
+        .as_array()
+        .map(|a| a.iter().filter(|d| d["isUsb"] == json!(true)).filter_map(|d| d["diskNumber"].as_i64()).collect())
+        .unwrap_or_default();
+    if disks.is_empty() && !c.demo {
         return json!({ "ok": false, "message": "There are no drives in the dock" });
     }
-    if c.demo {
-        std::thread::sleep(Duration::from_millis(1200));
-        if let Some(a) = c.state.lock().unwrap()["drives"].as_array_mut() {
-            a.retain(|d| d["isUsb"] != json!(true));
-        }
-        push(&app);
-        update_tray(&app);
-        return json!({ "ok": true, "message": "Safe to unplug the dock (demo)" });
-    }
     let env = c.env(false);
+    let demo = c.demo;
     let a = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let has_vol = |d: &Value| d["volumes"].as_array().is_some_and(|v| !v.is_empty());
-        for d in dock.iter().filter(|d| !has_vol(d) && d["asleep"] != json!(true)) {
-            smart::standby(&env, &s(&d["id"]));
+        let r = smart::eject(&env, &disks, true);
+        if r["ok"] != json!(true) {
+            return r;
         }
-        let letters: Vec<String> = dock.iter().flat_map(|d| d["volumes"].as_array().cloned().unwrap_or_default()).filter_map(|v| v["letter"].as_str().map(String::from)).collect();
-        if !letters.is_empty() {
-            smart::eject(&env, &letters);
+        if demo {
+            std::thread::sleep(Duration::from_millis(1200));
+            if let Some(list) = core(&a).state.lock().unwrap()["drives"].as_array_mut() {
+                list.retain(|d| d["isUsb"] != json!(true));
+            }
+            push(&a);
+            update_tray(&a);
+            return r;
         }
-        std::thread::sleep(Duration::from_millis(3000));
+        std::thread::sleep(Duration::from_millis(1500));
         // A scan already in progress would return old data: let it finish first.
         for _ in 0..60 {
             if !core(&a).scanning.load(Ordering::SeqCst) {
@@ -645,15 +642,8 @@ async fn dock_eject(app: AppHandle) -> Value {
             }
             std::thread::sleep(Duration::from_millis(500));
         }
-        let st = refresh(&a, false);
-        let busy: Vec<String> = st["drives"].as_array().map(|v| {
-            v.iter().filter(|d| d["isUsb"] == json!(true) && has_vol(d)).map(|d| display_name(&core(&a), d)).collect()
-        }).unwrap_or_default();
-        if busy.is_empty() {
-            json!({ "ok": true, "message": "Safe to unplug the dock" })
-        } else {
-            json!({ "ok": false, "message": format!("Windows is still using {}. Close programs and windows using it, then try again.", busy.join(" and ")) })
-        }
+        refresh(&a, false);
+        r
     })
     .await
     .unwrap_or(Value::Null)

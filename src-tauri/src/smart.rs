@@ -429,12 +429,30 @@ fn valid_type(t: &str) -> bool {
     !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == ',')
 }
 
+fn known_devs() -> &'static Mutex<Vec<Value>> {
+    static KNOWN: OnceLock<Mutex<Vec<Value>>> = OnceLock::new();
+    KNOWN.get_or_init(|| Mutex::new(vec![]))
+}
+
 pub fn collect(env: &Env, no_wake: bool) -> Vec<Value> {
     if env.demo {
         return demo::drives();
     }
-    let (_, scan, _) = smart(env, &["--scan-open"], 60);
-    let devs: Vec<Value> = arr(&scan["devices"]).into_iter().filter(|d| valid_name(&s(&d["name"]))).collect();
+    // `--scan-open` opens and identifies every drive, which can spin up a sleeping disk behind the dock's USB bridge.
+    // Background reads (no_wake) reuse the devices and types found by the last full scan while the same devices are
+    // present, so a sleeping drive only gets `-n standby` (a power-mode check that does not wake it).
+    let reuse = no_wake && {
+        let cached: HashSet<String> = known_devs().lock().unwrap().iter().map(|d| s(&d["name"])).collect();
+        let (_, plain, _) = smart(env, &["--scan"], 20);
+        let now: HashSet<String> = arr(&plain["devices"]).iter().map(|d| s(&d["name"])).collect();
+        !cached.is_empty() && cached == now
+    };
+    let devs: Vec<Value> = if reuse {
+        known_devs().lock().unwrap().clone()
+    } else {
+        let (_, scan, _) = smart(env, &["--scan-open"], 60);
+        arr(&scan["devices"]).into_iter().filter(|d| valid_name(&s(&d["name"]))).collect()
+    };
     let win = windows_disks();
     let mut out: Vec<Value> = vec![];
     let mut serials: HashSet<String> = HashSet::new();
@@ -503,6 +521,19 @@ pub fn collect(env: &Env, no_wake: bool) -> Vec<Value> {
             }
         }
     }
+
+    // Remember which type worked for each device, for the next background read.
+    let resolved: Vec<Value> = devs
+        .iter()
+        .map(|dev| {
+            let name = s(&dev["name"]);
+            match out.iter().find(|d| s(&d["device"]) == name) {
+                Some(d) => json!({ "name": name, "type": d["type"], "protocol": dev["protocol"] }),
+                None => dev.clone(),
+            }
+        })
+        .collect();
+    *known_devs().lock().unwrap() = resolved;
 
     for d in out.iter_mut() {
         let name = s(&d["device"]);
@@ -634,26 +665,66 @@ pub fn standby(env: &Env, id: &str) -> Value {
     }
 }
 
-pub fn eject(env: &Env, letters: &[String]) -> Value {
-    let valid: Vec<&String> = letters.iter().filter(|l| l.len() == 1 && l.chars().all(|c| c.is_ascii_uppercase())).collect();
+// Safe removal through the Plug and Play manager, the same call "Safely Remove Hardware" makes. Windows flushes the
+// cache, dismounts the volumes and powers the device down, or refuses with a veto reason (e.g. a program has a file open).
+// One bay: remove that disk's device node. Whole dock: eject the USB device the disks hang off (both bays at once).
+const PS_EJECT: &str = r#"$ErrorActionPreference='Stop'
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class DWEject {
+  [DllImport("cfgmgr32.dll", CharSet=CharSet.Unicode)] static extern int CM_Locate_DevNodeW(out uint dn, string id, int flags);
+  [DllImport("cfgmgr32.dll")] static extern int CM_Get_Parent(out uint p, uint dn, int flags);
+  [DllImport("cfgmgr32.dll", CharSet=CharSet.Unicode)] static extern int CM_Request_Device_EjectW(uint dn, out int veto, StringBuilder name, int len, int flags);
+  [DllImport("cfgmgr32.dll", CharSet=CharSet.Unicode)] static extern int CM_Query_And_Remove_SubTreeW(uint dn, out int veto, StringBuilder name, int len, int flags);
+  public static string Run(string id, bool dock) {
+    uint dn; int cr = CM_Locate_DevNodeW(out dn, id, 0);
+    if (cr != 0) return "gone";
+    if (dock) { uint p; cr = CM_Get_Parent(out p, dn, 0); if (cr != 0) return "err:" + cr; dn = p; }
+    int veto; var sb = new StringBuilder(512);
+    cr = dock ? CM_Request_Device_EjectW(dn, out veto, sb, sb.Capacity, 0) : CM_Query_And_Remove_SubTreeW(dn, out veto, sb, sb.Capacity, 1);
+    return cr + ":" + veto;
+  }
+}
+'@
+$res = foreach ($n in @(__DISKS__)) {
+  $id = (Get-CimInstance Win32_DiskDrive -Filter "Index=$n").PNPDeviceID
+  if ($id) { [DWEject]::Run($id, __DOCK__) } else { 'gone' }
+}
+@($res) -join ','"#;
+
+/// Ejects one dock bay (`dock` false) or the whole dock. `disks` are Windows disk numbers.
+pub fn eject(env: &Env, disks: &[i64], dock: bool) -> Value {
     if env.demo {
-        return ok(format!("Ejected {} (demo)", valid.iter().map(|l| format!("{l}:")).collect::<Vec<_>>().join(", ")));
+        return ok(if dock { "Safe to unplug the dock (demo)" } else { "Drive ejected (demo)" });
     }
     if !cfg!(windows) {
         return fail("Eject is only implemented on Windows");
     }
-    if valid.is_empty() {
-        return fail("This drive has no mounted volumes");
+    if disks.is_empty() {
+        return fail("Windows did not report a disk number for this drive");
     }
-    let list = valid.iter().map(|l| format!("'{l}'")).collect::<Vec<_>>().join(",");
-    let ps = format!(
-        "$s = New-Object -ComObject Shell.Application; foreach ($l in @({list})) {{ $i = $s.Namespace(17).ParseName(\"$($l):\"); if ($i) {{ $i.InvokeVerb('Eject') }} }}"
-    );
-    run("powershell.exe", &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &ps], 30);
-    ok(format!(
-        "Ejected {} — safe to power off the dock once the light stops blinking",
-        valid.iter().map(|l| format!("{l}:")).collect::<Vec<_>>().join(", ")
-    ))
+    let list = disks.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+    let ps = PS_EJECT.replace("__DISKS__", &list).replace("__DOCK__", if dock { "$true" } else { "$false" });
+    let (_, out) = run("powershell.exe", &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &ps], 60);
+    let results: Vec<&str> = out.trim().split(',').map(str::trim).filter(|x| !x.is_empty()).collect();
+    if results.is_empty() {
+        return fail("Windows did not answer the eject request");
+    }
+    // After the dock's USB device is ejected, the other bay's disk is already gone: that counts as success.
+    for r in &results {
+        if *r == "gone" || *r == "0:0" {
+            continue;
+        }
+        let veto: i64 = r.split(':').nth(1).and_then(|v| v.parse().ok()).unwrap_or(-1);
+        let why = match veto {
+            3..=6 => "a program or Windows still has files open on it (a File Explorer window, a game, a copy in progress, or antivirus). Close it and try again",
+            13 => "DockWatch needs to run as administrator to eject",
+            10 => "the dock is not getting enough power",
+            _ => "Windows refused the request",
+        };
+        return fail(format!("Could not eject: {why}."));
+    }
+    ok(if dock { "Safe to unplug the dock" } else { "Ejected. You can take the drive out of the bay" })
 }
 
 // ---------------- speed benchmark ----------------

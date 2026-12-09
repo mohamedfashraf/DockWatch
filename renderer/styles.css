@@ -108,7 +108,7 @@ body.mac .titlebar { padding-left: 86px; padding-right: 20px; }
 @keyframes pulse { 50% { opacity: .3; } }
 
 /* ---------- layout ---------- */
-main { position: relative; height: 100%; overflow-y: auto; padding: 84px 40px 48px; max-width: 1480px; margin: 0 auto; }
+main { position: relative; height: 100%; overflow-y: auto; scrollbar-gutter: stable; padding: 84px 40px 48px; max-width: 1480px; margin: 0 auto; }
 main::-webkit-scrollbar, .drawer-body::-webkit-scrollbar { width: 10px; }
 main::-webkit-scrollbar-thumb, .drawer-body::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 10px; border: 3px solid var(--bg); }
 
@@ -372,7 +372,7 @@ table.attrs tr.fail td { color: var(--danger); font-weight: 600; }
 
 /* ---------- settings page ---------- */
 [hidden] { display: none !important; }
-.page { position: fixed; inset: 52px 0 0 0; z-index: 25; background: var(--bg); overflow-y: auto; opacity: 0; visibility: hidden; transition: opacity .16s, visibility 0s .16s; }
+.page { position: fixed; inset: 52px 0 0 0; z-index: 25; background: var(--bg); overflow-y: auto; scrollbar-gutter: stable; opacity: 0; visibility: hidden; transition: opacity .16s, visibility 0s .16s; }
 .page.on { opacity: 1; visibility: visible; transition: opacity .16s; }
 .page::-webkit-scrollbar { width: 10px; }
 .page::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 10px; border: 3px solid var(--bg); }
@@ -545,7 +545,6 @@ body.compact .skel { height: 60px; }
 .n-head b { font-weight: 600; font-size: 13px; }
 .n-head span { color: var(--fg-3); font-size: 11.5px; }
 .notes ul { margin: 8px 0 0; padding-left: 18px; color: var(--fg-2); font-size: 12.5px; line-height: 1.6; }
-.notes-more { margin-top: 10px; }
 
 /* ---------- best use, rename ---------- */
 .use { display: flex; align-items: center; gap: 8px; margin: -4px 0 16px; font-size: 12px; color: var(--fg-3); }
@@ -563,3 +562,36 @@ body.compact .skel { height: 60px; }
   padding: 0 0 2px; outline: none; }
 .rename::placeholder { color: var(--fg-3); font-weight: 500; }
 #btnUnplug { height: 32px; }
+
+/* ---------- release notes ---------- */
+.rel-list { padding: 0; overflow: hidden; }
+.rel + .rel { border-top: 1px solid var(--line); }
+.rel-h { display: flex; align-items: center; gap: 10px; width: 100%; height: 42px; padding: 0 16px; border: 0; background: transparent; color: var(--fg); font: inherit; text-align: left; }
+.rel-h:hover { background: var(--surface-2); }
+.rel-h svg { width: 14px; height: 14px; flex: none; fill: none; stroke: var(--fg-3); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform .15s; }
+.rel-h[aria-expanded="true"] svg { transform: rotate(90deg); }
+.rel-h b { font: 600 13px/1 var(--font-d); font-variant-numeric: tabular-nums; min-width: 40px; }
+.rel-tag { font-size: 12px; color: var(--fg-3); }
+.rel.new .rel-tag { color: var(--fg); font-weight: 600; }
+.rel-n { margin-left: auto; font-size: 11.5px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.rel ul { margin: 0; padding: 0 16px 14px 40px; list-style: none; display: grid; gap: 5px; }
+.rel li { position: relative; padding-left: 12px; color: var(--fg-2); font-size: 12.5px; line-height: 1.45; }
+.rel li::before { content: ""; position: absolute; left: 0; top: .6em; width: 4px; height: 4px; border-radius: 50%; background: var(--fg-3); }
+
+/* ---------- attributes ---------- */
+.attr-row { display: flex; justify-content: space-between; align-items: center; gap: 18px; padding: 12px 0; }
+.attr-row + .attr-row { border-top: 1px solid var(--line); }
+.attr-row > div:first-child { min-width: 0; }
+.attr-row b { display: block; font-weight: 550; font-size: 13px; }
+.attr-row span { display: block; color: var(--fg-3); font-size: 12px; line-height: 1.45; margin-top: 2px; }
+.attr-v { flex: none; text-align: right; min-width: 92px; }
+.attr-v b { font: 600 15px/1.3 var(--font-d); font-variant-numeric: tabular-nums; }
+.attr-v em { display: block; font-style: normal; font-size: 11.5px; color: var(--fg-3); }
+.attr-row.bad .attr-v b, .attr-row.bad .attr-v em { color: var(--danger); }
+.tech-toggle { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; color: var(--fg-2); font: inherit; font-size: 12.5px; font-weight: 550; padding: 6px 2px; margin-bottom: 8px; text-align: left; }
+.tech-toggle:hover { color: var(--fg); }
+.tech-toggle svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform .15s; }
+.tech-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.tech-toggle em { margin-left: auto; font-style: normal; font-size: 11px; color: var(--fg-3); font-weight: 500; }
+table.attrs td.nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
+table.attrs td.id { color: var(--fg-3); }

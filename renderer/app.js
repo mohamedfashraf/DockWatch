@@ -463,23 +463,50 @@ function overviewTab(d) {
     + sec('Details', details);
 }
 
-const CRITICAL = new Set([5, 10, 184, 187, 188, 196, 197, 198, 201]);
+// Plain-language names for the counters that matter. Anything else stays in the technical table.
+const KEY_ATTRS = [
+  [5, 'Bad sectors', 'Unreadable spots the drive replaced with spares. Should stay at 0; a growing number means the surface is wearing out.'],
+  [197, 'Unstable sectors', 'Spots waiting to be checked and replaced. Above 0 is an early warning.'],
+  [198, 'Unreadable sectors', 'Spots the drive could not read during its own background scans.'],
+  [187, 'Uncorrectable errors', 'Reads the drive could not repair with error correction.'],
+  [10, 'Spin-up retries', 'Times the motor needed more than one try to start. Should be 0.'],
+  [188, 'Command timeouts', 'Requests that timed out, often from power or cable trouble.'],
+  [184, 'Internal data errors', 'Data damaged inside the drive itself, between its cache and the disk.'],
+  [199, 'Connection errors', 'Data damaged between the drive and the dock. Almost always the cable, the dock or a loosely seated drive, not the disk.'],
+];
+const USAGE_ATTRS = [[9, 'Power-on time'], [12, 'Power cycles'], [4, 'Spin-ups'], [193, 'Head parks'], [194, 'Temperature'], [190, 'Temperature']];
+let showTech = false;
 function smartTab(d) {
   if (!d.attrs.length) {
-    return sec('SMART attributes', `<p class="sec-empty">${d.nvme ? 'NVMe drives report health through a log instead of numbered attributes. See NVMe health on the Overview tab.' : d.asleep ? 'The drive is asleep. Wake it to read its attributes.' : 'The dock did not pass SMART attributes through for this drive.'}</p>`);
+    return sec('Attributes', `<p class="sec-empty">${d.nvme ? 'NVMe drives report health through a log instead of numbered attributes. See NVMe health on the Overview tab.' : d.asleep ? 'The drive is asleep. Wake it to read its attributes.' : 'The dock did not pass SMART attributes through for this drive.'}</p>`);
   }
-  const rows = d.attrs.map((a) => {
-    const failing = a.failed === 'now' || (a.thresh > 0 && a.value <= a.thresh);
-    const flagged = !failing && CRITICAL.has(a.id) && a.raw > 0;
-    const cls = failing ? 'fail' : flagged ? 'flag' : '';
-    const dot = failing ? 'bad' : flagged ? 'warn' : '';
-    return `<tr class="${cls}"><td><span class="sd ${dot}"></span></td><td class="n">${a.id}</td><td>${esc(a.name)}${a.prefail ? '<span class="pf" title="Pre-failure attribute: predicts failure">PRE-FAIL</span>' : ''}</td>
-      <td class="n">${a.value}</td><td class="n">${a.worst}</td><td class="n">${a.thresh}</td><td class="n" title="${esc(a.rawStr)}">${esc(a.id === 194 || a.id === 190 ? temp(a.raw) : nf(a.raw))}</td></tr>`;
+  const by = (id) => d.attrs.find((a) => a.id === id);
+  const failing = (a) => a.failed === 'now' || (a.thresh > 0 && a.value <= a.thresh);
+  const keys = KEY_ATTRS.filter(([id]) => by(id)).map(([id, name, why]) => {
+    const a = by(id);
+    const bad = failing(a) || (id !== 199 && a.raw > 0);
+    const state = failing(a) ? 'Failing' : a.raw > 0 ? (id === 199 ? 'Check the cable' : 'Watch') : 'OK';
+    return `<div class="attr-row${bad ? ' bad' : ''}"><div><b>${name}</b><span>${why}</span></div>
+      <div class="attr-v"><b>${nf(a.raw)}</b><em>${state}</em></div></div>`;
   }).join('');
-  const flagged = d.attrs.filter((a) => CRITICAL.has(a.id) && a.raw > 0).length;
-  return sec(`${d.attrs.length} attributes`, `<table class="attrs"><thead><tr><th></th><th class="n">ID</th><th>Attribute</th><th class="n">Value</th><th class="n">Worst</th><th class="n">Thresh</th><th class="n">Raw</th></tr></thead><tbody>${rows}</tbody></table>`,
-    flagged ? `<span class="sec-meta">${flagged} to watch</span>` : '', 'flush')
-    + `<p class="foot">Value and Worst are normalized: higher is better. An attribute fails when Value drops to Thresh. Bold rows are the counters that best predict failure.${d.attrs.some((a) => a.id === 199 && a.raw > 0) ? ' CRC errors (199) almost always mean the cable or dock, not the disk.' : ''}</p>`;
+  const seen = new Set();
+  const usage = USAGE_ATTRS.filter(([id, name]) => by(id) && !seen.has(name) && seen.add(name)).map(([id, name]) => {
+    const a = by(id);
+    const v = id === 9 ? `${nf(a.raw)} h · ${hours(a.raw)}` : id === 194 || id === 190 ? temp(a.raw) : nf(a.raw);
+    return [name, v];
+  });
+  const fails = d.attrs.filter(failing).length;
+  const tech = d.attrs.map((a) => {
+    const f = failing(a);
+    return `<tr class="${f ? 'fail' : ''}"><td class="n id">${a.id}</td><td class="nm" title="${esc(a.name)}">${esc(a.name.replace(/_/g, ' '))}</td>
+      <td class="n">${a.value}</td><td class="n">${a.thresh || '–'}</td><td class="n" title="${esc(a.rawStr)}">${esc(a.id === 194 || a.id === 190 ? temp(a.raw) : nf(a.raw))}</td></tr>`;
+  }).join('');
+  return sec('What matters', keys || '<p class="sec-empty">This drive does not report the usual health counters.</p>',
+    `<span class="sec-meta">${fails ? `${fails} failing` : 'Read from the drive just now'}</span>`)
+    + (usage.length ? sec('Usage', kvRows(usage)) : '')
+    + `<section class="sec"><button class="tech-toggle" data-act="tech" aria-expanded="${showTech}">${ICONS.chevron}<span>All ${d.attrs.length} attributes</span><em>Technical</em></button>
+      ${showTech ? `<div class="sec-card flush"><table class="attrs"><thead><tr><th class="n">ID</th><th>Attribute</th><th class="n" title="Normalized health: higher is better">Health</th><th class="n" title="The attribute fails when Health drops to this">Limit</th><th class="n">Raw value</th></tr></thead><tbody>${tech}</tbody></table></div>
+      <p class="foot">Health is the drive's own 1–253 rating for each attribute (higher is better); it fails when it drops to the limit. Raw values are counters whose meaning varies by manufacturer.</p>` : ''}</section>`;
 }
 
 function testTab(d) {
@@ -562,7 +589,7 @@ let renaming = false;
 function renderDrawer(reset = false, force = false) {
   if (!openId) return;
   if (renaming && !reset && !force) return; // keep what is being typed; state updates redraw after
-  if (reset) renaming = false;
+  if (reset) { renaming = false; showTech = false; }
   const d = S.drives.find((x) => x.id === openId);
   const el = $('#drawer');
   if (!d) { el.innerHTML = `<div class="dw-head"><div class="dw-top"><div class="c-title"><h3>Drive disconnected</h3><p>It was unplugged or the dock was turned off.</p></div><button class="icon-btn" data-act="close" title="Close (Esc)">${ICONS.close}</button></div></div>`; return; }
@@ -724,6 +751,7 @@ document.addEventListener('click', async (e) => {
   switch (act) {
     case 'close': return closeDrawer();
     case 'more': return setMenu(!menuOpen);
+    case 'tech': showTech = !showTech; return renderDrawer();
     case 'rename': renaming = true; renderDrawer(false, true); { const i = $('#renameIn'); i.focus(); i.select(); } return;
     case 'unplug': return unplugDock(t);
     case 'issue': return api.openUrl(`${REPO}/issues`);
@@ -732,7 +760,7 @@ document.addEventListener('click', async (e) => {
     case 'github': return api.openUrl(REPO);
     case 'profile': return api.openUrl(AUTHOR);
     case 'whatsnew': if (!settingsOpen()) openSettings(); return showSection('updates');
-    case 'notes-all': showAllNotes = true; return syncSettings();
+    case 'note': return toggleNote(t.dataset.v);
     case 'update-later': updateLater = S.update && S.update.version; return renderBanner();
     case 'update-check': return run(api.checkUpdate());
     case 'update-install': return run(api.installUpdate());
@@ -777,13 +805,13 @@ function openSettings() {
   setTimeout(() => pg.focus({ preventScroll: true }), 50); // keyboard users land on the page, Tab reaches Back first
 }
 function showSection(name) {
-  if (showAllNotes && name !== 'updates') { showAllNotes = false; syncSettings(); } // older versions fold away when you leave
+  if (openNotes && name !== 'updates') { openNotes = null; syncSettings(); } // notes fold back when you leave
   document.querySelectorAll('.set-nav [data-sec]').forEach((b) => { const on = b.dataset.sec === name; b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   document.querySelectorAll('.set-panel').forEach((p) => p.classList.toggle('on', p.dataset.panel === name));
   $('#settingsPage').scrollTop = 0;
 }
 function closeSettings() {
-  if (showAllNotes) { showAllNotes = false; syncSettings(); }
+  if (openNotes) { openNotes = null; syncSettings(); }
   const pg = $('#settingsPage');
   if (!pg.classList.contains('on')) return;
   const hadFocus = pg.contains(document.activeElement);
@@ -833,24 +861,30 @@ function applyDensity() {
 async function setDensity(v) { settings = await api.setSettings({ density: v }); render(); }
 
 // ---------------- release notes ----------------
-let showAllNotes = false;
+let openNotes = null; // versions expanded in Settings > Updates; null = only the newest
 const cmpVer = (a, b) => { const x = String(a).split('.').map(Number); const y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
-function notesHtml() {
-  const app = S.app || {}; const u = S.update || {};
-  const block = (title, meta, items, cls = '') => `<div class="set-card notes${cls}"><div class="n-head"><b>${title}</b><span>${meta}</span></div>
-    <ul>${items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul></div>`;
-  let out = '';
+function notesList() {
+  const app = S.app || {}; const u = S.update || {}; const list = [];
   if ((u.status === 'available' || u.status === 'downloading') && u.version) {
-    // Notes for a newer version come with the update (latest.json); older releases had none.
+    // Notes for a newer version come with the update (latest.json); releases before 1.4 had none.
     const items = String(u.notes || '').split('\n').map((l) => l.replace(/^\s*[-*]\s*/, '').trim()).filter((l) => l && !/release page/i.test(l));
-    out += block(`Version ${esc(u.version)}`, 'Ready to install', items.length ? items : ['Improvements and fixes'], ' next');
+    list.push({ v: u.version, tag: 'New', items: items.length ? items : ['Improvements and fixes'], cls: ' new' });
   }
-  const mine = (typeof CHANGELOG !== 'undefined' ? CHANGELOG : []).filter((e) => !app.version || cmpVer(e.v, app.version) <= 0);
-  const shown = showAllNotes ? mine : mine.slice(0, 3);
-  out += shown.map((e) => block(`Version ${e.v}`, e.v === app.version ? 'Installed'
-    : new Date(`${e.date}T12:00:00`).toLocaleDateString([], { dateStyle: 'medium' }), e.items)).join('');
-  if (shown.length < mine.length) out += '<button class="btn ghost sm notes-more" data-act="notes-all">Show older versions</button>';
-  return out;
+  (typeof CHANGELOG !== 'undefined' ? CHANGELOG : []).filter((e) => !app.version || cmpVer(e.v, app.version) <= 0).forEach((e) => list.push({
+    v: e.v, items: e.items, tag: e.v === app.version ? 'Installed' : new Date(`${e.date}T12:00:00`).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' }) }));
+  return list;
+}
+function notesHtml() {
+  const list = notesList();
+  const open = openNotes || new Set(list.slice(0, 1).map((e) => e.v));
+  return `<div class="set-card rel-list">${list.map((e) => { const on = open.has(e.v); return `<div class="rel${e.cls || ''}">
+    <button class="rel-h" data-act="note" data-v="${esc(e.v)}" aria-expanded="${on}">${ICONS.chevron}<b>${esc(e.v)}</b><span class="rel-tag">${esc(e.tag)}</span><span class="rel-n">${e.items.length} change${e.items.length === 1 ? '' : 's'}</span></button>
+    ${on ? `<ul>${e.items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>` : ''}</div>`; }).join('')}</div>`;
+}
+function toggleNote(v) {
+  if (!openNotes) openNotes = new Set(notesList().slice(0, 1).map((e) => e.v));
+  if (openNotes.has(v)) openNotes.delete(v); else openNotes.add(v);
+  syncSettings();
 }
 
 function syncSettings() {
