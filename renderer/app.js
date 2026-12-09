@@ -68,10 +68,10 @@ function toast(msg, err = false) {
 document.querySelectorAll('[data-i]').forEach((el) => { el.outerHTML = ICONS[el.dataset.i] || ''; });
 const driveIcon = (d) => (d.kind === 'NVMe' ? ICONS.nvme : d.kind === 'SSD' ? ICONS.ssd : ICONS.hdd);
 
-function ring(score, size = 96, grow = false) {
+function ring(score, size = 96) {
   const r = 40; const c = 2 * Math.PI * r;
   const off = score == null ? c : c * (1 - score / 100);
-  return `<div class="ring${size < 80 ? ' sm' : ''}${grow ? ' grow' : ''}" style="width:${size}px;height:${size}px;--c:${c.toFixed(1)}">
+  return `<div class="ring${size < 80 ? ' sm' : ''}" style="width:${size}px;height:${size}px">
     <svg viewBox="0 0 96 96" style="width:${size}px;height:${size}px"><circle class="track" cx="48" cy="48" r="${r}" fill="none" stroke-width="8"/>
     <circle class="bar" cx="48" cy="48" r="${r}" fill="none" stroke-width="8" stroke-linecap="round" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}"/></svg>
     <div class="num"><div><b>${score == null ? '–' : score}</b><span>Health</span></div></div></div>`;
@@ -127,10 +127,8 @@ function renderSummary() {
     { lbl: 'Hottest drive', val: maxT != null ? temp(maxT) : '–', hint: maxT != null ? `Avg ${temp(Math.round(temps.reduce((a, b) => a + b, 0) / temps.length))} · warn at ${temp(settings.tempWarn)}` : '—', ico: ICONS.temp, color: maxT >= 55 ? 'var(--danger)' : '' },
     { lbl: 'Last scan', val: S.scanning ? 'Scanning…' : ago(S.lastScan), hint: `Auto every ${settings.pollMinutes || 5} min · hot-plug aware`, ico: ICONS.clock },
   ];
-  const prev = [...document.querySelectorAll('#summary .val')].map((v) => v.innerHTML);
   $('#summary').innerHTML = tiles.map((t) => `<div class="stat"><div class="lbl">${t.ico}${t.lbl}</div>
     <div class="val" ${t.color ? `style="color:${t.color}"` : ''}>${t.val}</div><div class="hint">${esc(t.hint)}</div></div>`).join('');
-  if (prev.length) document.querySelectorAll('#summary .val').forEach((v, i) => { if (v.innerHTML !== prev[i]) v.classList.add('tick'); });
   $('#scanInfo').textContent = S.scanning ? 'Reading SMART data…' : `${S.drives.length} drive${S.drives.length === 1 ? '' : 's'} detected · updated ${ago(S.lastScan)}`;
 }
 
@@ -168,7 +166,7 @@ function card(d, i) {
     <div class="c-head"><div class="d-ico">${driveIcon(d)}</div>
       <div class="c-title"><h3 title="${esc(d.model)}">${esc(d.model)}</h3><p>${bytes(d.capacity)} · ${esc(d.kind || '')}${d.rotation ? ` · ${d.rotation} rpm` : ''}${d.formFactor ? ` · ${esc(d.formFactor)}` : ''}</p></div>
       <div class="tags">${tags}</div></div>
-    <div class="c-body">${ring(d.asleep ? null : h.score, 96, enter)}
+    <div class="c-body">${ring(d.asleep ? null : h.score)}
       <div class="kpis">
         <div class="kpi"><div class="k">Temperature</div><div class="v ${tempClass(d.temp)}">${temp(d.temp)}</div></div>
         <div class="kpi"><div class="k">Powered on</div><div class="v">${hours(d.powerOnHours)}</div></div>
@@ -407,7 +405,7 @@ function renderDrawer(reset = false) {
   const letters = (d.volumes || []).map((v) => v.letter);
   el.innerHTML = `<div class="drawer-head">
       <div class="dh-top"><div class="d-ico">${driveIcon(d)}</div><div class="c-title"><h3>${esc(d.model)}</h3><p>${bytes(d.capacity)} · ${esc(d.kind)} · ${esc(d.serial)}</p></div>
-        <div style="--lvl:var(--${d.asleep ? 'unknown' : d.health.level})">${ring(d.asleep ? null : d.health.score, 64, reset)}</div>
+        <div style="--lvl:var(--${d.asleep ? 'unknown' : d.health.level})">${ring(d.asleep ? null : d.health.score, 64)}</div>
         <button class="icon-btn" data-act="close" style="-webkit-app-region:no-drag">${ICONS.close}</button></div>
       <div class="dh-actions">
         ${letters.map((l) => `<button class="btn" data-open="${l}">${ICONS.folder}Open ${l}:</button>`).join('')}
@@ -601,7 +599,7 @@ function syncSettings() {
   const updKey = `${env.demo}|${u.status}|${u.version}|${u.progress}|${txt}`;
   if ($('#sUpdTxt').dataset.key !== updKey) {
     $('#sUpdTxt').dataset.key = updKey;
-    const ico = u.status === 'current' ? `<span class="pop">${ICONS.check}</span>` : u.status === 'available' ? `<span class="pop">${ICONS.update}</span>` : u.status === 'checking' ? spinner : '';
+    const ico = u.status === 'current' ? ICONS.check : u.status === 'available' ? ICONS.update : u.status === 'checking' ? spinner : '';
     $('#sUpdTxt').innerHTML = `${ico}<em>${esc(env.demo ? 'Updates are off in demo mode' : txt || 'Checks GitHub for new versions')}</em>`;
   }
   btn.dataset.act = u.status === 'available' ? 'update-install' : 'update-check';
