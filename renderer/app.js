@@ -359,6 +359,56 @@ async function unplugDock() {
   }
 }
 
+// ---------------- right-click menu on a drive ----------------
+let ctxId = null;
+function openCtx(id, x, y) {
+  const d = S.drives.find((v) => v.id === id);
+  if (!d) return closeCtx();
+  ctxId = id;
+  const b = busy[d.id]; const running = tests[d.id] && tests[d.id].running;
+  const letters = (d.volumes || []).map((v) => v.letter).filter(Boolean);
+  const item = (act, icon, label, off) => `<button role="menuitem" data-act="${act}" data-id="${esc(d.id)}"${off ? ' disabled' : ''}>${ICONS[icon]}${label}</button>`;
+  const sep = '<i class="menu-sep" role="separator"></i>';
+  const m = $('#ctxMenu');
+  m.innerHTML = [
+    `<div class="menu-h">${esc(dname(d))}${bayName(d) ? ` · ${esc(bayName(d))}` : ''}</div>`,
+    item('details', 'details', 'Open details'),
+    ...letters.map((l) => `<button role="menuitem" data-open="${l}">${ICONS.folder}Open ${l}:</button>`),
+    sep,
+    d.kind === 'NVMe' ? '' : d.asleep ? item('wake', 'power', b ? 'Waking up…' : 'Wake', b) : item('sleep', 'moon', b ? 'Spinning down…' : 'Spin down', b),
+    d.asleep || d.kind === 'Drive' ? '' : item('test-short', 'test', running ? 'Self-test running…' : 'Run quick self-test', running),
+    d.isUsb ? item('eject', 'eject', 'Eject') : '',
+    sep,
+    d.serial ? item('ctx-rename', 'pencil', 'Rename drive') : '',
+    d.serial ? item('mute', isMuted(d) ? 'bell' : 'bellOff', isMuted(d) ? 'Turn alerts back on' : 'Mute alerts') : '',
+    item('csv', 'download', 'Export to CSV'),
+  ].join('');
+  m.classList.add('on');
+  const r = m.getBoundingClientRect();
+  m.style.left = `${Math.max(8, Math.min(x, innerWidth - r.width - 8))}px`;
+  m.style.top = `${Math.max(60, Math.min(y, innerHeight - r.height - 8))}px`;
+  const first = m.querySelector('button:not([disabled])'); if (first) first.focus({ preventScroll: true });
+}
+function closeCtx() { if (ctxId === null) return; ctxId = null; $('#ctxMenu').classList.remove('on'); }
+document.addEventListener('contextmenu', (e) => {
+  if (e.target.closest('input, textarea')) return; // keep copy / paste there
+  e.preventDefault();
+  const c = e.target.closest('.card[data-id]');
+  if (!c) return closeCtx();
+  let { clientX: x, clientY: y } = e;
+  if (!x && !y) { const r = c.getBoundingClientRect(); x = r.left + 24; y = r.top + 24; } // menu key / Shift+F10
+  openCtx(c.dataset.id, x, y);
+});
+$('#ctxMenu').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  e.preventDefault();
+  const items = [...$('#ctxMenu').querySelectorAll('button:not([disabled])')];
+  const i = items.indexOf(document.activeElement);
+  items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+});
+addEventListener('resize', closeCtx); addEventListener('blur', closeCtx);
+document.addEventListener('scroll', (e) => { if (!(e.target.closest && e.target.closest('#ctxMenu'))) closeCtx(); }, true);
+
 // ---------------- drawer ----------------
 function openDrawer(id) {
   openId = id; tab = 'overview';
@@ -452,6 +502,7 @@ function overviewTab(d) {
   const extra = [
     tr.crc ? `<div class="note-row">${ICONS.plug}<span>CRC errors rose from ${nf(tr.crc[0])} to ${nf(tr.crc[1])} this week. That is almost always the USB cable or the dock, not the disk: reseat the drive or try another cable.</span></div>` : '',
     tr.score ? `<div class="note-row${bad ? ' bad' : ''}">${ICONS.alert}<span>Health score fell from ${tr.score[0]} to ${tr.score[1]} this week.</span></div>` : '',
+    d.wokeAt ? `<div class="note-row">${ICONS.moon}<span>Spun down earlier, then woken at ${new Date(d.wokeAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} because Windows or a program used ${(d.volumes || []).map((v) => `${v.letter}:`).join(' ') || 'the drive'}. DockWatch did not wake it.</span></div>` : '',
   ].join('');
   const changed = tr.realloc || tr.pending || tr.crc || tr.score;
   const meta = changed ? '<span class="sec-meta">Changed this week</span>' : days >= 1 ? `<span class="sec-meta">No change in ${Math.min(days, 7)} day${days === 1 ? '' : 's'}</span>` : '';
@@ -725,6 +776,7 @@ document.addEventListener('click', async (e) => {
   const t = e.target.closest('button, a[data-act], .card, [data-open]');
   if (t && t.tagName === 'A') e.preventDefault();
   if (!e.target.closest('#activity, #activityPop')) closeActivity();
+  closeCtx();
   if (menuOpen && !(t && t.dataset.act === 'more')) setMenu(false);
   if (t && t.dataset.sec) return showSection(t.dataset.sec);
   if (t && t.id === 'activity') return $('#activityPop').classList.contains('on') ? closeActivity() : openActivity();
@@ -752,6 +804,8 @@ document.addEventListener('click', async (e) => {
     case 'close': return closeDrawer();
     case 'more': return setMenu(!menuOpen);
     case 'tech': showTech = !showTech; return renderDrawer();
+    case 'details': return openDrawer(d.id);
+    case 'ctx-rename': openDrawer(d.id); // falls through to rename in the panel
     case 'rename': renaming = true; renderDrawer(false, true); { const i = $('#renameIn'); i.focus(); i.select(); } return;
     case 'unplug': return unplugDock(t);
     case 'issue': return api.openUrl(`${REPO}/issues`);
@@ -821,6 +875,7 @@ function closeSettings() {
 }
 $('#btnSettings').addEventListener('click', () => (settingsOpen() ? closeSettings() : openSettings()));
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && ctxId !== null) { closeCtx(); return; }
   if (e.key === 'Escape') { if (menuOpen) setMenu(false); else if ($('#activityPop').classList.contains('on')) closeActivity(); else if ($('#drawer').classList.contains('on')) closeDrawer(); else closeSettings(); }
   if ((e.ctrlKey || e.metaKey) && e.key === ',') { e.preventDefault(); settingsOpen() ? closeSettings() : openSettings(); }
   if (e.key === 'F5') { e.preventDefault(); api.refresh(); }
@@ -837,7 +892,7 @@ async function powerAction(d, act, run) {
     if (act === 'sleep') {
       await run(api.standby(d.id)); // its own message says it worked or why not
     } else {
-      await run(api.refresh());
+      await run(api.wake(d.id));
       // A scan that was already running returns early: wait for it so the card shows real data.
       for (let i = 0; i < 120; i++) { S = await api.getState(); if (!S.scanning) break; await new Promise((ok) => setTimeout(ok, 500)); }
       const now = S.drives.find((x) => x.id === d.id);

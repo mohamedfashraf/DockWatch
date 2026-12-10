@@ -152,7 +152,8 @@ const PS_DISKS: &str = r#"$ErrorActionPreference='SilentlyContinue'
 $disks = @(Get-Disk | ForEach-Object { [pscustomobject]@{ n=[int]$_.Number; name="$($_.FriendlyName)"; bus="$($_.BusType)"; serial=("$($_.SerialNumber)").Trim(); size=[double]$_.Size; path="$($_.Path)" } })
 $parts = @(Get-Partition | Where-Object { $_.DriveLetter } | ForEach-Object { [pscustomobject]@{ n=[int]$_.DiskNumber; l="$($_.DriveLetter)" } })
 $vols = @(Get-Volume | Where-Object { $_.DriveLetter } | ForEach-Object { [pscustomobject]@{ l="$($_.DriveLetter)"; label="$($_.FileSystemLabel)"; fs="$($_.FileSystem)"; size=[double]$_.Size; free=[double]$_.SizeRemaining } })
-[pscustomobject]@{ disks=$disks; parts=$parts; vols=$vols } | ConvertTo-Json -Depth 5 -Compress"#;
+$io = @(Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk | Where-Object { $_.Name -ne '_Total' } | ForEach-Object { [pscustomobject]@{ n=[int](($_.Name -split ' ')[0]); ops=[double]$_.DiskReadsPerSec + [double]$_.DiskWritesPerSec } })
+[pscustomobject]@{ disks=$disks; parts=$parts; vols=$vols; io=$io } | ConvertTo-Json -Depth 5 -Compress"#;
 
 struct WinDisk {
     n: i64,
@@ -162,6 +163,8 @@ struct WinDisk {
     lun: Option<i64>,
     serial: String,
     volumes: Vec<Value>,
+    // Reads + writes Windows has sent to the disk since boot (performance counters; reading them never touches the drive)
+    io: Option<f64>,
 }
 
 fn bus_name(v: &Value) -> String {
@@ -190,6 +193,7 @@ fn windows_disks() -> Vec<WinDisk> {
     let j = parse(&out);
     let vols = arr(&j["vols"]);
     let parts = arr(&j["parts"]);
+    let io = arr(&j["io"]);
     arr(&j["disks"])
         .iter()
         .map(|d| {
@@ -204,9 +208,41 @@ fn windows_disks() -> Vec<WinDisk> {
                             "size": v["size"].as_f64().unwrap_or(0.0), "free": v["free"].as_f64().unwrap_or(0.0) })
                 })
                 .collect();
-            WinDisk { n, bus: bus_name(&d["bus"]), name: s(&d["name"]).trim().to_string(), lun: lun_of(&s(&d["path"])), serial: s(&d["serial"]), volumes }
+            WinDisk { n, bus: bus_name(&d["bus"]), name: s(&d["name"]).trim().to_string(), lun: lun_of(&s(&d["path"])), serial: s(&d["serial"]), volumes,
+                io: io.iter().find(|x| x["n"].as_i64() == Some(n)).and_then(|x| x["ops"].as_f64()) }
         })
         .collect()
+}
+
+// ---------------- parked (spun-down) drives ----------------
+// USB bridges like the SSK dock's JMS561 answer the power-mode check themselves ("active") even when the drive is
+// spun down, so `-n standby` cannot protect a sleeping drive behind them, and the next SMART read wakes it.
+// After DockWatch spins a drive down it parks it: no command is sent to it until the user wakes it, or Windows'
+// own I/O counter for that disk moves (a program used the drive, so it is awake anyway).
+fn parked() -> &'static Mutex<HashMap<String, f64>> {
+    static P: OnceLock<Mutex<HashMap<String, f64>>> = OnceLock::new();
+    P.get_or_init(|| Mutex::new(HashMap::new()))
+}
+fn woke_at() -> &'static Mutex<HashMap<String, u64>> {
+    static W: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    W.get_or_init(|| Mutex::new(HashMap::new()))
+}
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+/// Windows' read + write count for one disk, or None when unknown.
+fn disk_io(n: i64) -> Option<f64> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let ps = format!("$p = Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk | Where-Object {{ ($_.Name -split ' ')[0] -eq '{n}' }} | Select-Object -First 1; if ($p) {{ [double]$p.DiskReadsPerSec + [double]$p.DiskWritesPerSec }}");
+    let (_, out) = run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &ps], 20);
+    out.trim().parse().ok()
+}
+pub fn unpark(id: &str) {
+    if let Ok((name, _)) = split_id(id) {
+        parked().lock().unwrap().remove(&name);
+    }
 }
 
 /// /dev/sda -> 0, /dev/sdb -> 1, /dev/sdaa -> 26, /dev/pd3 -> 3
@@ -454,12 +490,25 @@ pub fn collect(env: &Env, no_wake: bool) -> Vec<Value> {
         arr(&scan["devices"]).into_iter().filter(|d| valid_name(&s(&d["name"]))).collect()
     };
     let win = windows_disks();
+    // A drive that was unplugged or ejected is no longer parked (Windows restarts its counters when it comes back).
+    parked().lock().unwrap().retain(|k, _| devs.iter().any(|d| s(&d["name"]) == *k));
     let mut out: Vec<Value> = vec![];
     let mut serials: HashSet<String> = HashSet::new();
 
     for dev in &devs {
         let name = s(&dev["name"]);
         let own = s(&dev["type"]);
+        let park = parked().lock().unwrap().get(&name).copied();
+        if let Some(at) = park {
+            let now = disk_index(&name).and_then(|i| win.iter().find(|w| w.n == i)).and_then(|w| w.io);
+            if now.is_none_or(|v| v <= at) {
+                let t = if valid_type(&own) { own.clone() } else { "sat".into() };
+                out.push(json!({ "id": format!("{name}|{t}"), "device": name, "type": t, "asleep": true, "parked": true }));
+                continue;
+            }
+            parked().lock().unwrap().remove(&name);
+            woke_at().lock().unwrap().insert(name.clone(), now_ms());
+        }
         let mut tries: Vec<String> = vec![if valid_type(&own) { own.clone() } else { "auto".into() }];
         if dev["protocol"] != "NVMe" {
             for t in ["sat", "usbjmicron,0", "usbjmicron,1", "usbasm1352r,0", "usbasm1352r,1"] {
@@ -565,6 +614,11 @@ pub fn collect(env: &Env, no_wake: bool) -> Vec<Value> {
             }
         };
         d["isUsb"] = json!(is_usb);
+        if let Some(&t) = woke_at().lock().unwrap().get(&name) {
+            if now_ms().saturating_sub(t) < 3_600_000 && d["asleep"] != json!(true) {
+                d["wokeAt"] = json!(t); // spun down by DockWatch, then woken by Windows or a program using the drive
+            }
+        }
         if d["volumes"].is_null() {
             d["volumes"] = json!([]);
         }
@@ -659,7 +713,12 @@ pub fn standby(env: &Env, id: &str) -> Value {
     let Ok((name, typ)) = split_id(id) else { return fail("Invalid drive id") };
     let (code, _, _) = smart(env, &["-s", "standby,now", "-d", &typ, &name], 30);
     if code >= 0 && code & 0b11 == 0 {
-        ok("Drive spun down — it wakes automatically when accessed")
+        // Counter first read after the command: Windows' own flush right at spin-down doesn't count as a wake.
+        std::thread::sleep(Duration::from_millis(1500));
+        let io = disk_index(&name).and_then(disk_io).unwrap_or(f64::MAX);
+        parked().lock().unwrap().insert(name.clone(), io);
+        woke_at().lock().unwrap().remove(&name);
+        ok("Drive spun down. DockWatch leaves it alone until you wake it or a program uses it")
     } else {
         fail("This drive / dock refused the standby command")
     }

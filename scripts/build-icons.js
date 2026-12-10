@@ -47,6 +47,8 @@ const ICONS = {
   archive: 'archive',
   unplug: 'unplug',
   notes: 'file-text',
+  details: 'panel-right-open',
+  test: 'activity',
 };
 
 const dir = path.join(path.dirname(require.resolve('lucide-static/package.json')), 'icons');

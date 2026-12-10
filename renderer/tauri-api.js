@@ -12,6 +12,7 @@
     testStatus: (id) => invoke('drive_teststatus', { id }),
     abortTest: (id) => invoke('drive_aborttest', { id }),
     standby: (id) => invoke('drive_standby', { id }),
+    wake: (id) => invoke('drive_wake', { id }),
     eject: (id) => invoke('drive_eject', { id }),
     ejectDock: () => invoke('dock_eject'),
     openVolume: (letter) => invoke('drive_open', { letter }),

@@ -2,6 +2,11 @@
 // copies the entry for the tagged version into latest.json and the GitHub release.
 // Add an entry here before tagging a release.
 const CHANGELOG = [
+  { v: '1.7.0', date: '2026-12-10', items: [
+    'Right-click a drive card or row for its actions: details, open, spin down or wake, quick self-test, eject, rename, mute, export',
+    'A drive you spin down stays down: the SSK dock always reports its drives as awake, so DockWatch now sends a spun-down drive nothing until you wake it',
+    'If Windows or a program wakes a spun-down drive, its panel says so and when',
+  ] },
   { v: '1.6.0', date: '2026-12-09', items: [
     'Eject and Safe to unplug use Windows safe removal, and say what is blocking them when Windows refuses',
     'A drive you spin down stays asleep: background checks no longer wake it',

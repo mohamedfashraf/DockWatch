@@ -575,6 +575,13 @@ async fn drive_aborttest(app: AppHandle, id: String) -> Value {
     r
 }
 
+/// Wake a parked drive: forget the park, then read it (the read spins it up).
+#[tauri::command]
+async fn drive_wake(app: AppHandle, id: String) -> Value {
+    smart::unpark(&id);
+    tauri::async_runtime::spawn_blocking(move || refresh(&app, true)).await.unwrap_or(Value::Null)
+}
+
 #[tauri::command]
 async fn drive_standby(app: AppHandle, id: String) -> Value {
     let c = core(&app);
@@ -1073,7 +1080,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            state_get, scan_now, drive_selftest, drive_teststatus, drive_aborttest, drive_standby, drive_eject, dock_eject, drive_open,
+            state_get, scan_now, drive_selftest, drive_teststatus, drive_aborttest, drive_standby, drive_wake, drive_eject, dock_eject, drive_open,
             drive_bench, app_save_file, history_get, settings_get, settings_set, app_recheck, app_open_url, app_install_smartctl, app_relaunch_admin,
             update_check, update_install,
             win_minimize, win_toggle_max, win_drag, win_close
